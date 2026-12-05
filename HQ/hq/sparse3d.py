@@ -118,10 +118,16 @@ def edge_points(lines, step=0.03):
 
 
 class PointMap:
-    def __init__(self, cell=0.02, min_hits=3, max_age_s=60.0, clear_hits=2):
+    """3D points kept in cells with a running score: +1 each tick the point is matched again
+    (up to max_score), -floor_penalty for each camera that sees floor straight through it.
+    A point at or below 0 is removed, so a false match that one camera keeps seeing through
+    dies even if it is re-matched every tick; a real corner is never seen through."""
+
+    def __init__(self, cell=0.02, min_hits=3, max_age_s=60.0, floor_penalty=2, max_score=6):
         self.cell = cell
-        self.min_hits, self.max_age_s, self.clear_hits = min_hits, max_age_s, clear_hits
-        self.cells = {}          # key -> [sum_xyz (3,), hits, last_seen, misses]
+        self.min_hits, self.max_age_s = min_hits, max_age_s
+        self.floor_penalty, self.max_score = floor_penalty, max_score
+        self.cells = {}          # key -> [sum_xyz (3,), hits, last_seen, score]
 
     def clear(self):
         self.cells = {}
@@ -131,12 +137,12 @@ class PointMap:
             k = tuple(np.floor(x / self.cell).astype(int))
             c = self.cells.get(k)
             if c is None:
-                self.cells[k] = [x.copy(), 1, t, 0]
+                self.cells[k] = [x.copy(), 1, t, 1]
             else:
                 c[0] += x
                 c[1] += 1
                 c[2] = t
-                c[3] = 0
+                c[3] = min(c[3] + 1, self.max_score)
 
     def carve(self, cams, floor_masks, robot_masks=None, margin_px=3):
         """Free-space clearing: a stored point that projects onto a pixel seen as floor is gone.
@@ -160,9 +166,9 @@ class PointMap:
                 hit[vis] &= ~(robot_masks[k_cam][v[vis], u[vis]] > 0)
             for key, h_ in zip(keys, hit):
                 if h_:
-                    self.cells[key][3] += 1
+                    self.cells[key][3] -= self.floor_penalty
         for key in keys:
-            if self.cells[key][3] >= self.clear_hits:
+            if self.cells[key][3] <= 0:
                 del self.cells[key]
 
     def stable(self, t):
