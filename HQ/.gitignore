@@ -1,0 +1,9 @@
+__pycache__/
+calib/*_views*.npz.bak
+tests/fake_calib/
+tests/fake_config.json
+firmware/**/secrets.h
+logs/
+tests/fake_logs/
+build/
+recordings/

@@ -1,0 +1,189 @@
+"""UDP command link to the robot firmware (firmware/Robot/Robot.ino).
+
+Protocol, one plain-text command per packet to the robot's CMD_PORT:
+  D <seq> <left> <right> <ms>   wheel speeds -1..1 (+ = forward), for ms milliseconds
+  S <seq>                       stop
+  P <seq>                       ping
+Reply: A <seq> <flags> <tof_mm> <tof_status> <uptime_ms>
+  flags: 1 motors configured, 2 blocked by the time-of-flight sensor,
+         4 command refused (forward while blocked), 8 ToF running
+
+Each drive command has its own time limit, so the robot stops by itself if
+commands stop arriving. Send a fresh one more often than its `ms`.
+"""
+import socket
+import time
+from dataclasses import dataclass
+
+MOTORS, BLOCKED, REFUSED, TOF = 1, 2, 4, 8
+
+
+@dataclass
+class Ack:
+    seq: int
+    flags: int
+    tof_mm: int
+    tof_status: int
+    uptime_ms: int
+    rtt_ms: float
+
+    motors = property(lambda s: bool(s.flags & MOTORS))
+    blocked = property(lambda s: bool(s.flags & BLOCKED))
+    refused = property(lambda s: bool(s.flags & REFUSED))
+    tof = property(lambda s: bool(s.flags & TOF))
+
+    def __str__(self):
+        bits = [n for n, b in (("motors", MOTORS), ("BLOCKED", BLOCKED), ("refused", REFUSED),
+                               ("tof", TOF)) if self.flags & b]
+        tof = f"{self.tof_mm} mm (st {self.tof_status})" if self.tof else "-"
+        return f"seq {self.seq}  rtt {self.rtt_ms:.0f} ms  tof {tof}  [{' '.join(bits)}]"
+
+
+class RobotLink:
+    def __init__(self, host, port=5006, timeout=0.25):
+        try:                                   # resolve once: "robot.local" (mDNS) can take ~1 s
+            ip = socket.gethostbyname(host)
+        except socket.gaierror:
+            raise SystemExit(f"Can't find '{host}' on the network. Is the robot on and on the same Wi-Fi?")
+        self.addr = (ip, port)
+        self.timeout = timeout
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.settimeout(timeout)
+        self.seq = int(time.time() * 1000) % 1_000_000   # fresh start, so the robot accepts it
+        self.last = None                                  # most recent Ack
+
+    @staticmethod
+    def from_config(cfg):
+        r = cfg["robot"]
+        if not r.get("host"):
+            raise SystemExit("Set robot.host in config.json to the robot's IP (printed on its serial port).")
+        return RobotLink(r["host"], r.get("cmd_port", 5006))
+
+    def _send(self, text, wait=True):
+        self.seq += 1
+        seq = self.seq
+        t0 = time.time()
+        self.sock.sendto(f"{text[0]} {seq}{text[1:]}".encode(), self.addr)
+        if not wait:
+            return None
+        while True:
+            try:
+                data, _ = self.sock.recvfrom(128)
+            except (socket.timeout, ConnectionResetError):   # Windows: ICMP unreachable -> reset
+                return None
+            parts = data.decode(errors="replace").split()
+            if len(parts) == 6 and parts[0] == "A" and int(parts[1]) == seq:
+                self.last = Ack(seq, int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5]),
+                                (time.time() - t0) * 1000)
+                return self.last
+            # else: a late reply to an earlier command; keep waiting for ours
+
+    def drive(self, left, right, ms=300, wait=True):
+        left = max(-1.0, min(1.0, float(left)))
+        right = max(-1.0, min(1.0, float(right)))
+        return self._send(f"D {left:.3f} {right:.3f} {int(ms)}", wait)
+
+    def stop(self):
+        ack = None
+        for _ in range(3):                     # UDP can drop a packet; stop matters most
+            ack = self._send("S") or ack
+            if ack:
+                break
+        return ack
+
+    def ping(self):
+        return self._send("P")
+
+    def diag(self, timeout=2.0):
+        """Ask the robot to retry its ToF sensor and scan the I2C bus.
+        Returns (tof_running, [addresses]) or None if there was no reply."""
+        self.seq += 1
+        self.sock.sendto(f"I {self.seq}".encode(), self.addr)
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                self.sock.settimeout(max(0.01, end - time.time()))
+                data, _ = self.sock.recvfrom(256)
+            except (socket.timeout, ConnectionResetError):
+                break
+            p = data.decode(errors="replace").split()
+            if len(p) >= 3 and p[0] == "I" and int(p[1]) == self.seq:
+                self.sock.settimeout(self.timeout)
+                addrs = [] if p[3:4] in ([], ["-"], ["disabled"]) else p[3].split(",")
+                self.last_ids = dict(kv.split("=") for kv in p[4:] if "=" in kv)   # chip ID reads
+                return p[2] == "1", addrs
+        self.sock.settimeout(self.timeout)
+        return None
+
+    def close(self):
+        try:
+            self.stop()
+        finally:
+            self.sock.close()
+
+
+def explain_tof(d):
+    if d is None:
+        print("  ToF: robot didn't answer the I2C check (older firmware without the 'I' command?)")
+    elif d[0]:
+        print("  ToF: sensor found and running now.")
+    elif not d[1]:
+        print("  ToF: nothing answers on the I2C bus (SDA=IO2, SCL=IO0). Check, in order: sensor VCC on 3V3,\n"
+              "       GND, SDA/SCL not swapped, XSHUT tied to 3V3, and the sensor's power LED if it has one.")
+    elif "29" in d[1]:
+        print("  ToF: a device answers at 0x29 (the VL53L1X address) but the sensor didn't start.\n"
+              "       Possibly a VL53L0X or VL6180X instead of a VL53L1X: check the chip/board marking.")
+    else:
+        print(f"  ToF: I2C devices at 0x{', 0x'.join(d[1])}, but not at 0x29. Wrong sensor, or XSHUT held low.")
+
+
+def teleop(cfg):
+    """Keyboard driving from the terminal (Windows). Replaces the kit's phone app."""
+    import msvcrt
+
+    link = RobotLink.from_config(cfg)
+    link.sock.settimeout(1.0)                 # first contact: allow for ARP and Wi-Fi wake-up,
+    ack = None                                # and retry, since UDP packets do get lost
+    for _ in range(5):
+        ack = link.ping()
+        if ack:
+            break
+    link.sock.settimeout(link.timeout)
+    if ack is None:
+        raise SystemExit(f"No reply from the robot at {link.addr[0]}:{link.addr[1]}. Is it on, on the "
+                         "same Wi-Fi, and running firmware/Robot?")
+    print("robot:", ack)
+    if not ack.motors:
+        print("  note: motor pins aren't set in robot_config.h, so the wheels won't move.")
+    if not ack.tof:
+        explain_tof(link.diag())
+    print("  w/s forward/back   a/d spin left/right   q/e curve left/right   space stop\n"
+          "  +/- speed          x quit\n"
+          "  A key keeps the robot moving until you press space or another key.")
+    speed, cmd = 0.5, (0.0, 0.0)
+    moves = {"w": (1, 1), "s": (-1, -1), "a": (-1, 1), "d": (1, -1), "q": (0.5, 1), "e": (1, 0.5)}
+    try:
+        while True:
+            while msvcrt.kbhit():
+                k = msvcrt.getwch().lower()
+                if k == "x":
+                    return
+                if k == " ":
+                    cmd = (0.0, 0.0)
+                    link.stop()
+                elif k in moves:
+                    cmd = moves[k]
+                elif k in "+=":
+                    speed = min(1.0, speed + 0.1)
+                elif k in "-_":
+                    speed = max(0.1, speed - 0.1)
+            ack = link.drive(cmd[0] * speed, cmd[1] * speed, ms=500) if cmd != (0.0, 0.0) else link.ping()
+            state = str(ack) if ack else "NO REPLY"
+            print(f"\r  speed {speed:.1f}  cmd {cmd[0]*speed:+.2f} {cmd[1]*speed:+.2f}  {state}".ljust(100),
+                  end="", flush=True)
+            time.sleep(0.15)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        link.close()
+        print("\nstopped")

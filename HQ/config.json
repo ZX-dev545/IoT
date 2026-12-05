@@ -1,0 +1,70 @@
+{
+  "cameras": [
+    {
+      "name": "cam1",
+      "host": "cam1.local",
+      "mac": "1c:c3:ab:cc:44:b8",
+      "height_m": null
+    },
+    {
+      "name": "cam2",
+      "host": "cam2.local",
+      "mac": "04:b2:47:97:8e:54",
+      "height_m": null
+    }
+  ],
+  "board": {
+    "dictionary": "DICT_5X5_100",
+    "squares_x": 7,
+    "squares_y": 5,
+    "square_mm": 34.0,
+    "marker_mm": 25.5,
+    "_note": "measured on the print (printer scaled 17/18); PDFs were 36/27",
+    "paper": "A4"
+  },
+  "floor_board": {
+    "dictionary": "DICT_4X4_50",
+    "squares_x": 4,
+    "squares_y": 3,
+    "square_mm": 95.0,
+    "marker_mm": 72.0,
+    "paper": "A3"
+  },
+  "robot": {
+    "host": "robot.local",
+    "mac": "58:2a:bd:7a:f6:64",
+    "cmd_port": 5006,
+    "dictionary": "DICT_4X4_50",
+    "marker_id": 42,
+    "marker_mm": 85.0,
+    "body_mm": [
+      240,
+      170,
+      160
+    ],
+    "marker_height_mm": 76
+  },
+  "region": null,
+  "rate_hz": 2.0,
+  "viewer_port": 8000,
+  "calib_dir": "calib",
+  "tof": {
+    "enabled": true,
+    "udp_port": 5005,
+    "mount_mm": [
+      110,
+      0,
+      170
+    ],
+    "yaw_deg": 0.0,
+    "pitch_deg": 5.0,
+    "sensor_half_angle_deg": 12.5,
+    "model_half_angle_deg": 6.0,
+    "margin_mm": 30,
+    "min_move_mm": 20,
+    "min_turn_deg": 3,
+    "max_cones": 200,
+    "pair_window_s": 0.1,
+    "log_dir": "logs"
+  }
+}

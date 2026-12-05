@@ -1,0 +1,138 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>HQ 3D view</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111418; color: #d8dee6; font: 13px system-ui, sans-serif; overflow: hidden; }
+  #hud { position: absolute; top: 10px; left: 12px; background: rgba(17,20,24,.8); padding: 8px 10px; border-radius: 6px; line-height: 1.5; white-space: pre; font-family: ui-monospace, monospace; }
+  #legend { position: absolute; bottom: 10px; left: 12px; opacity: .7 }
+  #legend span { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 12px; border-radius: 2px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/static/vendor/three.module.js",
+  "three/addons/controls/OrbitControls.js": "/static/vendor/OrbitControls.js"
+} }
+</script>
+</head>
+<body>
+<div id="hud">waiting for HQ…</div>
+<div id="legend"><span style="background:#4f8cff"></span>obstacle hull<span style="background:#ffd24a"></span>triangulated edge<span style="background:#38d39f"></span>robot<span style="background:#aab4c0"></span>camera<span style="background:#ff7a59"></span>ToF beam</div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setClearColor(0x111418);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(50, 1, 0.01, 50);
+cam.up.set(0, 0, 1);
+cam.position.set(-1.5, -2.5, 2.5);
+const controls = new OrbitControls(cam, renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0); sun.position.set(2, -3, 5); scene.add(sun);
+
+function resize() { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+
+const staticGroup = new THREE.Group(), dynamic = new THREE.Group();
+scene.add(staticGroup, dynamic);
+let staticBuilt = false, staticVersion = -1;  // cameras are registered live: rebuild when they change
+
+function buildStatic(s) {
+  clear(staticGroup);
+  const [lo, hi] = s.region;
+  const cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2;
+  const size = Math.max(hi[0] - lo[0], hi[1] - lo[1]);
+  const grid = new THREE.GridHelper(Math.ceil(size * 10) / 10, Math.ceil(size * 10), 0x3a4552, 0x252c35);
+  grid.rotation.x = Math.PI / 2; grid.position.set(cx, cy, 0); staticGroup.add(grid);
+  const box = new THREE.Box3(new THREE.Vector3(...lo), new THREE.Vector3(...hi));
+  staticGroup.add(new THREE.Box3Helper(box, 0x55606d));
+  staticGroup.add(new THREE.AxesHelper(0.2));
+  for (const c of s.cameras) {
+    // frustum: centre + rays through image corners, drawn 0.3 m long
+    const R = c.R, K = c.K, [w, h] = c.size, C = new THREE.Vector3(...c.centre);
+    const corner = (u, v) => {
+      const x = (u - K[0][2]) / K[0][0], y = (v - K[1][2]) / K[1][1];
+      const d = [R[0][0]*x + R[1][0]*y + R[2][0], R[0][1]*x + R[1][1]*y + R[2][1], R[0][2]*x + R[1][2]*y + R[2][2]];
+      const n = Math.hypot(...d);
+      return C.clone().add(new THREE.Vector3(...d).multiplyScalar(0.3 / n));
+    };
+    const p = [corner(0, 0), corner(w, 0), corner(w, h), corner(0, h)];
+    const pts = [C, p[0], C, p[1], C, p[2], C, p[3], p[0], p[1], p[1], p[2], p[2], p[3], p[3], p[0]];
+    staticGroup.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color: 0xaab4c0 })));
+  }
+  if (!staticBuilt) { controls.target.set(cx, cy, 0); controls.update(); }
+  staticBuilt = true; staticVersion = s.static_version ?? 0;
+}
+
+const hullMat = new THREE.MeshStandardMaterial({ color: 0x4f8cff, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
+const hullEdgeMat = new THREE.LineBasicMaterial({ color: 0x8fb3ff, transparent: true, opacity: 0.6 });
+// Edges are the precise geometry; draw them on top of the translucent hulls.
+const lineMat = new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, transparent: true });
+const robotMat = new THREE.MeshStandardMaterial({ color: 0x38d39f });
+
+function clear(g) { while (g.children.length) { const o = g.children.pop(); o.geometry?.dispose(); } }
+
+function buildDynamic(s) {
+  clear(dynamic);
+  for (const m of s.meshes || []) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(m.v.flat(), 3));
+    g.setIndex(m.f.flat()); g.computeVertexNormals();
+    dynamic.add(new THREE.Mesh(g, hullMat));
+    dynamic.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 20), hullEdgeMat));
+  }
+  if (s.lines?.length) {
+    const pts = s.lines.flatMap(([a, b]) => [new THREE.Vector3(...a), new THREE.Vector3(...b)]);
+    const segs = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+    segs.renderOrder = 10; dynamic.add(segs);
+    const dots = new THREE.Points(new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.PointsMaterial({ color: 0xffd24a, size: 6, sizeAttenuation: false, depthTest: false }));
+    dots.renderOrder = 10; dynamic.add(dots);
+  }
+  if (s.tof?.beam) {
+    const [a, b] = s.tof.beam;
+    const beam = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...a), new THREE.Vector3(...b)]),
+      new THREE.LineBasicMaterial({ color: 0xff7a59 }));
+    dynamic.add(beam);
+    const hit = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff7a59 }));
+    hit.position.set(...b); dynamic.add(hit);
+  }
+  if (s.robot) {
+    const [x, y] = s.robot.pos, [L, W, Hh] = s.robot_body_m;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(L, W, Hh), robotMat);
+    body.position.set(x, y, Hh / 2); body.rotation.z = s.robot.yaw; dynamic.add(body);
+    const dir = new THREE.Vector3(Math.cos(s.robot.yaw), Math.sin(s.robot.yaw), 0);
+    dynamic.add(new THREE.ArrowHelper(dir, new THREE.Vector3(x, y, Hh + 0.02), 0.25, 0x38d39f));
+  }
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch("/scene.json", { cache: "no-store" })).json();
+    if (s.region && (s.static_version ?? 0) !== staticVersion) buildStatic(s);
+    if (s.t) {
+      buildDynamic(s);
+      const st = s.stats, r = s.robot;
+      document.getElementById("hud").textContent =
+        `obstacles ${s.meshes.length}   edges ${s.lines.length}\n` +
+        `robot ${r ? `(${r.pos[0].toFixed(3)}, ${r.pos[1].toFixed(3)}) m  ${(r.yaw * 180 / Math.PI).toFixed(0)}°  [${r.views} view${r.views > 1 ? "s" : ""}]` : "not seen"}\n` +
+        (s.tof ? `ToF ${s.tof.d_mm ?? "–"} mm ${s.tof.status === 0 ? "" : "(invalid)"}  age ${s.tof.age_s ?? "–"} s  carved ${s.tof.cones}\n` : "") +
+        (s.livecal ? `cameras ${s.livecal.registered.join(", ") || "none yet"}  keyframes ${s.livecal.keyframes}  rms ${s.livecal.rms_px ?? "–"} px` +
+          `${s.livecal.settled < 2 ? "  (3D waits for 2 settled cameras: stop the robot in new spots)" : ""}\n` : "") +
+        `proc ${st.proc_ms} ms   frame skew ${st.frame_skew_ms} ms\n` +
+        `fps ${Object.entries(st.fps).map(([k, v]) => `${k}:${v}`).join("  ")}`;
+    }
+  } catch (e) { document.getElementById("hud").textContent = "HQ not responding"; }
+  setTimeout(poll, 400);
+}
+poll();
+renderer.setAnimationLoop(() => renderer.render(scene, cam));
+</script>
+</body>
+</html>

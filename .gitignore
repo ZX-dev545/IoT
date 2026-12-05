@@ -1,0 +1,11 @@
+# Only the code and calibration data are published: everything else in this folder
+# (course PDFs, vendor firmware backup and CAD models, photos, notes) stays local.
+/*
+!/.gitignore
+!/README.md
+!/HQ/
+!/CamStream/
+
+# Wi-Fi and OTA passwords: never committed (copy secrets.example.h to secrets.h)
+secrets.h
+__pycache__/
