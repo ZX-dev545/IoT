@@ -1,8 +1,15 @@
-"""HQ main loop: streams -> undistort -> robot pose -> masks -> hull + edges -> viewer.
+"""HQ main loop: streams -> undistort -> robot pose -> dynamic obstacle map -> viewer.
 
 There is no extrinsics phase: camera poses come live from the robot marker (livecal.py)
-and are refined every time the robot stands still somewhere new. The cameras can be put
-anywhere, and moved during a run. Only intrinsics (one-off, per lens) are loaded."""
+and are refined every time the robot stands still somewhere new. Only intrinsics (one-off,
+per lens) are loaded.
+
+Obstacles (default): the dynamic obstacle map (dynamic_obstacles.py). No background
+picture: corners both cameras agree on become 3D points that come and go as obstacles
+appear, move and disappear, and every cell of the working volume is either known free
+(a camera sees textured floor through it) or unknown. The viewer draws unknown space as
+fog, so the map says where information is missing as well as where things are.
+`--hull`: the older silhouette visual hull, which needs `hq background` pictures."""
 import os
 import time
 
@@ -10,6 +17,7 @@ import cv2
 import numpy as np
 
 from .camstream import CamStream, open_streams
+from .dynamic_obstacles import DynamicObstacles
 from .calibrate import load_cameras
 from .livecal import LiveCal
 from .edges import detect_segments, match_and_triangulate, side_colours
@@ -105,7 +113,7 @@ def _cam_info(cams):
                  size=list(c.size)) for c in cams]
 
 
-def run(cfg, debug=False, fixed=False, record=False):
+def run(cfg, debug=False, fixed=False, record=False, hull=False):
     cams = load_cameras(cfg, need_pose=fixed)       # intrinsics only, unless using saved poses
     names = [c.name for c in cams]
     lc = LiveCal(cfg, cams)
@@ -114,7 +122,7 @@ def run(cfg, debug=False, fixed=False, record=False):
         print("using the camera poses saved by `hq extrinsics` (cameras must not have moved since)")
     streams = open_streams(cfg)
     bgs = []
-    for n in names:
+    for n in (names if hull else []):
         p = os.path.join(cfg["calib_dir"], f"{n}_background.png")
         if not os.path.exists(p):
             raise SystemExit(f"Missing {p}: run `python -m hq background` with the floor clear.")
@@ -122,6 +130,7 @@ def run(cfg, debug=False, fixed=False, record=False):
 
     rg = cfg.get("region")
     lo = hi = None
+    dyn = None if hull else DynamicObstacles([-1.0, -1.0, 0.0], [1.0, 1.0, 1.0])
 
     det = robot_detector(cfg)
     tcfg = cfg.get("tof", {})
@@ -158,7 +167,7 @@ def run(cfg, debug=False, fixed=False, record=False):
             rec.close()
 
 
-def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, det, tcfg, tof_rx, free, server,
+def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx, free, server,
           seen_version, seen_epoch, settled, rec, period, **_):
     if rec is not None:
         from .record import debug_overlay
@@ -177,6 +186,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, det, tcfg, tof_rx, fre
             if free is not None:
                 from .tof import FreeSpace
                 free = FreeSpace(cfg)
+            if dyn is not None:
+                dyn.reset()
         if lc.version != seen_version:                 # camera poses changed: refresh geometry
             seen_version = lc.version
             settled = lc.settled()
@@ -204,35 +215,48 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, det, tcfg, tof_rx, fre
                     tof["beam"] = [np.round(free.last_beam[0], 4).tolist(),
                                    np.round(free.last_beam[1], 4).tolist()]
 
-        # --- foreground ---
-        # Pixels covered by the robot say nothing about what's behind it, so they
-        # must NOT carve: mark them foreground, then subtract the robot's own box
-        # from the hull. (Marking them background would carve away any obstacle
-        # the robot overlaps in the image.)
-        masks = [foreground_mask(i, b) for i, b in zip(imgs, bgs)]
-        robot_px = [np.zeros_like(m) for m in masks]
-        robot_solid = None
+        # --- the robot's pixels: never mapped as an obstacle ---
+        robot_px = [np.zeros(g.shape, np.uint8) for g in grays]
+        robot_box = None
         if robot is not None:
-            box = robot_box_corners(cfg, np.array(robot["pos"]), robot["yaw"])
-            robot_solid = box_solid(box)
-            for c, m, rp, ok in zip(cams, masks, robot_px, lc.registered):
+            robot_box = robot_box_corners(cfg, np.array(robot["pos"]), robot["yaw"])
+            for c, rp, ok in zip(cams, robot_px, lc.registered):
                 if not ok:
                     continue
-                uv, z = c.project(box)
+                uv, z = c.project(robot_box)
                 if np.all(z > 0):
                     cv2.fillConvexPoly(rp, cv2.convexHull(uv.astype(np.int32)), 255)
-                    m |= rp
 
         # --- 3D: only from cameras whose live registration has settled ---
         idx = [k for k, c in enumerate(cams) if c in settled]
-        meshes, lines, segs = [], [], [[] for _ in cams]
-        if len(idx) >= 2:
+        meshes, lines, segs, points, space = [], [], [[] for _ in cams], [], None
+        masks = [np.zeros(g.shape, np.uint8) for g in grays]
+        if len(idx) >= 2 and dyn is not None:
+            i, j = idx[:2]
+            now = time.time()
+            dyn.update(cams[i], cams[j], grays[i], grays[j], now, robot_masks=(robot_px[i], robot_px[j]),
+                       version=lc.version, lo=lo, hi=hi)
+            masks[i], masks[j] = dyn.last["masks"]
+            P, conf = dyn.points_conf(now)
+            points = [[*np.round(p, 4).tolist(), round(float(c_), 2)] for p, c_ in zip(P, conf)]
+            meshes = dyn.obstacles(now)
+            sp = dyn.space(z_top=min(hi[2], 1.0))
+            space = dict(lo=sp["lo"], cell=sp["cell"], nx=sp["nx"], ny=sp["ny"],
+                         h=np.round(sp["unknown_h"], 3).ravel().tolist(),
+                         unseen=sp["unseen"].astype(int).ravel().tolist(),
+                         free=round(sp["free_frac"], 3), unknown=round(sp["unknown_frac"], 3),
+                         unseen_frac=round(sp["unseen_frac"], 3))
+        elif len(idx) >= 2:
+            # older silhouette hull (--hull): pixels differing from the background pictures.
+            # Robot pixels say nothing about what's behind it, so they must NOT carve: mark
+            # them foreground, then subtract the robot's own box from the hull.
+            masks = [foreground_mask(im, b) | rp for im, b, rp in zip(imgs, bgs, robot_px)]
+            robot_solid = None if robot_box is None else box_solid(robot_box)
             carve = [x for x in (robot_solid, free.solid() if free else None) if x is not None]
             subtract = None if not carve else (carve[0] if len(carve) == 1 else carve[0] + carve[1])
             meshes = visual_hull([cams[k] for k in idx], [masks[k] for k in idx], lo, hi, subtract=subtract)
             meshes = filter_parts(meshes, lo[2], robot, cfg)
             kern = np.ones((9, 9), np.uint8)
-            # edges: obstacle pixels only, not the robot's
             for k in idx:
                 segs[k] = detect_segments(grays[k], cv2.dilate(masks[k] & ~robot_px[k], kern))
             i, j = idx[:2]
@@ -244,6 +268,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, det, tcfg, tof_rx, fre
             t=time.time(), robot=robot, tof=tof, livecal={**lc.status(), "settled": len(idx)},
             meshes=[dict(v=np.round(v, 4).tolist(), f=f.tolist()) for v, f in meshes],
             lines=[[np.round(a, 4).tolist(), np.round(b, 4).tolist()] for a, b in lines],
+            points=points, space=space,
             stats=dict(proc_ms=round(dt * 1000), frame_skew_ms=round(skew * 1000),
                        fps={s.name: round(s.fps, 1) for s in streams},
                        segments=[len(s) for s in segs]))

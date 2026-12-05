@@ -18,7 +18,7 @@
 </head>
 <body>
 <div id="hud">waiting for HQ…</div>
-<div id="legend"><span style="background:#4f8cff"></span>obstacle hull<span style="background:#ffd24a"></span>triangulated edge<span style="background:#38d39f"></span>robot<span style="background:#aab4c0"></span>camera<span style="background:#ff7a59"></span>ToF beam</div>
+<div id="legend"><span style="background:#4f8cff"></span>obstacle<span style="background:#ffd24a"></span>corner (bright = confident)<span style="background:#b8c2cc;opacity:.5"></span>unknown space<span style="background:#3a3350"></span>unseen floor<span style="background:#38d39f"></span>robot<span style="background:#aab4c0"></span>camera<span style="background:#ff7a59"></span>ToF beam</div>
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -76,10 +76,53 @@ const hullEdgeMat = new THREE.LineBasicMaterial({ color: 0x8fb3ff, transparent: 
 const lineMat = new THREE.LineBasicMaterial({ color: 0xffd24a, depthTest: false, transparent: true });
 const robotMat = new THREE.MeshStandardMaterial({ color: 0x38d39f });
 
+const fogMat = new THREE.MeshBasicMaterial({ color: 0xb8c2cc, transparent: true, opacity: 0.13, depthWrite: false });
+const unseenMat = new THREE.MeshBasicMaterial({ color: 0x3a3350, transparent: true, opacity: 0.6, depthWrite: false });
+const unitBox = new THREE.BoxGeometry(1, 1, 1), unitTile = new THREE.PlaneGeometry(1, 1);
+
+// Unknown space: each floor column is fog up to the height nothing has been proven empty;
+// columns no camera has floor evidence for at all are drawn as dark "unseen" floor tiles.
+function buildSpace(sp) {
+  const fog = [], unseen = [];
+  for (let i = 0; i < sp.nx; i++) for (let j = 0; j < sp.ny; j++) {
+    const k = i * sp.ny + j, h = sp.h[k];
+    const x = sp.lo[0] + (i + 0.5) * sp.cell, y = sp.lo[1] + (j + 0.5) * sp.cell;
+    if (sp.unseen[k]) unseen.push([x, y]);
+    else if (h > 0) fog.push([x, y, h]);
+  }
+  const m = new THREE.Matrix4();
+  if (fog.length) {
+    const im = new THREE.InstancedMesh(unitBox, fogMat, fog.length);
+    fog.forEach(([x, y, h], n) => im.setMatrixAt(n, m.compose(new THREE.Vector3(x, y, h / 2),
+      new THREE.Quaternion(), new THREE.Vector3(sp.cell, sp.cell, h))));
+    im.renderOrder = 1; dynamic.add(im);
+  }
+  if (unseen.length) {
+    const im = new THREE.InstancedMesh(unitTile, unseenMat, unseen.length);
+    unseen.forEach(([x, y], n) => im.setMatrixAt(n, m.compose(new THREE.Vector3(x, y, 0.002),
+      new THREE.Quaternion(), new THREE.Vector3(sp.cell, sp.cell, 1))));
+    dynamic.add(im);
+  }
+}
+
+// Corners: dim = seen once, seen through since, or not seen for a while; bright = confident.
+function buildPoints(pts) {
+  const pos = [], col = [];
+  const lo = new THREE.Color(0x5c5330), hi = new THREE.Color(0xffd24a), c = new THREE.Color();
+  for (const [x, y, z, conf] of pts) { pos.push(x, y, z); c.copy(lo).lerp(hi, conf); col.push(c.r, c.g, c.b); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  const p = new THREE.Points(g, new THREE.PointsMaterial({ size: 8, sizeAttenuation: false, vertexColors: true, depthTest: false }));
+  p.renderOrder = 10; dynamic.add(p);
+}
+
 function clear(g) { while (g.children.length) { const o = g.children.pop(); o.geometry?.dispose(); } }
 
 function buildDynamic(s) {
   clear(dynamic);
+  if (s.space) buildSpace(s.space);
+  if (s.points?.length) buildPoints(s.points);
   for (const m of s.meshes || []) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(m.v.flat(), 3));
@@ -120,7 +163,9 @@ async function poll() {
       buildDynamic(s);
       const st = s.stats, r = s.robot;
       document.getElementById("hud").textContent =
-        `obstacles ${s.meshes.length}   edges ${s.lines.length}\n` +
+        `obstacles ${s.meshes.length}   ` + (s.space ? `corners ${s.points.length}\n` +
+          `floor: known free ${(100 * s.space.free).toFixed(0)}%   unknown ${(100 * s.space.unknown).toFixed(0)}%   unseen ${(100 * s.space.unseen_frac).toFixed(0)}%\n`
+          : `edges ${s.lines.length}\n`) +
         `robot ${r ? `(${r.pos[0].toFixed(3)}, ${r.pos[1].toFixed(3)}) m  ${(r.yaw * 180 / Math.PI).toFixed(0)}°  [${r.views} view${r.views > 1 ? "s" : ""}]` : "not seen"}\n` +
         (s.tof ? `ToF ${s.tof.d_mm ?? "–"} mm ${s.tof.status === 0 ? "" : "(invalid)"}  age ${s.tof.age_s ?? "–"} s  carved ${s.tof.cones}\n` : "") +
         (s.livecal ? `cameras ${s.livecal.registered.join(", ") || "none yet"}  keyframes ${s.livecal.keyframes}  rms ${s.livecal.rms_px ?? "–"} px` +

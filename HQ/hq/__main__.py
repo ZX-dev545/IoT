@@ -41,6 +41,8 @@ def main():
     p = sub.add_parser("run"); p.add_argument("--debug", action="store_true")
     p.add_argument("--fixed", action="store_true", help="use the saved extrinsics instead of live registration")
     p.add_argument("--record", action="store_true", help="save frames and scene data to recordings/")
+    p.add_argument("--hull", action="store_true",
+                   help="older silhouette visual hull instead of the dynamic obstacle map (needs `hq background`)")
     p = sub.add_parser("video"); p.add_argument("dir", nargs="?", help="a recordings/ folder (default: latest)")
     p.add_argument("--fps", type=float); p.add_argument("--raw", action="store_true", help="plain frames, no mask overlay")
     sub.add_parser("drive")
@@ -76,7 +78,7 @@ def main():
         background(cfg)
     elif a.cmd == "run":
         from .app import run
-        run(cfg, debug=a.debug, fixed=a.fixed, record=a.record)
+        run(cfg, debug=a.debug, fixed=a.fixed, record=a.record, hull=a.hull)
     elif a.cmd == "video":
         from .record import make_video, latest_recording
         make_video(a.dir or latest_recording(cfg["root"]), fps=a.fps, kind="raw" if a.raw else "dbg")

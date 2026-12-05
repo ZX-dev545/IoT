@@ -19,7 +19,7 @@ No background picture and no silhouettes. Each tick, for a pair of cameras with 
 The robot is tracked by its marker; its pixels are masked out so it isn't mapped.
 tests/dynamic_obstacles_sim.py measures how quickly the map follows changes: boxes appear
 in the map within 0.5 s and vanish from their old place within 1 s (simulation, 2 Hz).
-Not yet called from `hq run`.
+Used by `hq run` (app.py); `space()` gives the free/unknown split the viewer draws as fog.
 """
 import cv2
 import numpy as np
@@ -27,6 +27,21 @@ import numpy as np
 from . import cornerfilters as cf
 from .parallax import floor_homography, refine_floor_homography, residual_map
 from .sparse3d import PointMap, cluster, supported_hulls
+
+
+def noise_sigma(gray):
+    """Image noise (grey levels) estimated from the frame itself (Immerkaer 1996): the
+    response to a mask that cancels smooth image structure. A camera property, measured
+    every tick, so nothing to set by hand; textured scenes read slightly high."""
+    N = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32)
+    r = cv2.filter2D(gray.astype(np.float32), -1, N)[1:-1, 1:-1]
+    return float(np.sqrt(np.pi / 2) * np.abs(r).mean() / 6.0)
+
+
+def local_sd(g, w=9):
+    g = g.astype(np.float32)
+    mu = cv2.blur(g, (w, w))
+    return np.sqrt(np.maximum(cv2.blur(g * g, (w, w)) - mu * mu, 0))
 
 
 class DynamicObstacles:
@@ -53,20 +68,28 @@ class DynamicObstacles:
             self._H[key] = H
         return self._H[key]
 
-    def update(self, c1, c2, g1, g2, t, robot_masks=(None, None), version=0):
+    def update(self, c1, c2, g1, g2, t, robot_masks=(None, None), version=0, lo=None, hi=None):
         """One tick. g1, g2: undistorted grey images. robot_masks: uint8 per view (nonzero =
         robot), or None. version: bump when camera poses change (floor mappings are cached).
-        Returns the 3D points accepted this tick."""
+        lo, hi: working volume, if it changed. Returns the 3D points accepted this tick."""
+        if lo is not None:
+            self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
+        self.cams = (c1, c2)
         H12 = self._floor_h(c1, c2, g1, g2, (version, 0, 1))
         H21 = self._floor_h(c2, c1, g2, g1, (version, 1, 0))
-        res1, over1, _ = residual_map(g2, g1, H21)       # in view 1
-        res2, over2, _ = residual_map(g1, g2, H12)       # in view 2
+        res1, over1, w21 = residual_map(g2, g1, H21)     # in view 1
+        res2, over2, w12 = residual_map(g1, g2, H12)     # in view 2
+        sig = noise_sigma(g1), noise_sigma(g2)
         masks, floors = [], []
-        for res, over, rm in ((res1, over1, robot_masks[0]), (res2, over2, robot_masks[1])):
+        for res, over, rm, g, w, sg in ((res1, over1, robot_masks[0], g1, w21, sig),
+                                         (res2, over2, robot_masks[1], g2, w12, sig[::-1])):
             not_floor = ((res > 0.3) & over).astype(np.uint8) * 255
             not_floor = cv2.morphologyEx(not_floor, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
             search = cv2.dilate(not_floor, self.dil)
-            floor = over & (res < self.floor_tau)
+            # Floor is only evidence where both views have texture to compare (above 3x the
+            # camera noise): a plain surface agrees with the floor model whatever it is.
+            textured = (local_sd(g) > 3 * sg[0]) & (local_sd(w) > 3 * sg[1])
+            floor = over & (res < self.floor_tau) & textured
             if rm is not None:
                 robot = cv2.dilate((rm > 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
                 search[robot] = 0
@@ -88,11 +111,71 @@ class DynamicObstacles:
         X = cand["X"][keep]
         self.map.add(X, t)
         self.map.carve([c1, c2], floors)
-        self.last = dict(masks=masks, floors=floors, res=(res1, res2), accepted=X, n_candidates=len(keep))
+        self.last = dict(masks=masks, floors=floors, res=(res1, res2), accepted=X, n_candidates=len(keep),
+                         noise=sig)
         return X
 
     def points(self, t):
         return self.map.stable(t)
+
+    def points_conf(self, t):
+        """Stable points with a confidence in (0, 1]: score over the maximum score, times
+        how recently the point was matched (1 now, falling to 0 at max_age_s). Low = seen
+        once or twice, seen through by a camera since, or not seen for a while (it may have
+        gone, but nothing shows floor there to prove it); high = matched again and again and
+        never seen through."""
+        self.map.stable(t)                                   # drops points too old
+        age = self.map.max_age_s
+        out = [(c[0] / c[1], c[3] / self.map.max_score * max(0.0, 1 - (t - c[2]) / age))
+               for c in self.map.cells.values() if c[1] >= self.map.min_hits]
+        if not out:
+            return np.zeros((0, 3)), np.zeros(0)
+        P, conf = zip(*out)
+        return np.array(P), np.array(conf)
+
+    def space(self, cell=0.05, z_top=None, margin_px=3):
+        """What is known about the working volume this tick, in cells of `cell` m.
+
+        A cell is FREE if some camera looks through it and sees floor there that both
+        cameras agree is floor: the sight line from camera to floor is empty, and every
+        cell above the floor that projects onto that pixel lies on it. Everything else is
+        UNKNOWN: hidden behind something, or outside what both cameras see. No thresholds
+        beyond the floor test itself, so the map is blurry exactly where evidence is missing.
+
+        Returns dict: lo, cell, nx, ny, nz, unknown_h (nx, ny) = height of unknown space
+        standing on the floor in each column (m), unseen (nx, ny) = no camera has floor
+        evidence anywhere in the column, free_frac / unknown_frac / unseen_frac of floor
+        columns."""
+        lo, hi = self.lo.copy(), self.hi.copy()
+        if z_top is not None:
+            hi[2] = min(hi[2], z_top)
+        n = np.maximum(np.ceil((hi - lo) / cell).astype(int), 1)
+        n[2] = max(int(np.ceil((hi[2] - 0.0) / cell)), 1)
+        xs = lo[0] + (np.arange(n[0]) + 0.5) * cell
+        ys = lo[1] + (np.arange(n[1]) + 0.5) * cell
+        zs = (np.arange(n[2]) + 0.5) * cell
+        G = np.stack(np.meshgrid(xs, ys, zs, indexing="ij"), -1).reshape(-1, 3)
+        free = np.zeros(len(G), bool)
+        for cam, fm in zip(self.cams, self.last.get("floors", [])):
+            if fm is None:
+                continue
+            fm = cv2.erode(fm.astype(np.uint8), np.ones((2 * margin_px + 1,) * 2, np.uint8)) > 0
+            uv, z = cam.project(G)
+            u, v = np.round(uv).astype(int).T
+            h, w = fm.shape
+            ok = (z > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+            free[ok] |= fm[v[ok], u[ok]]
+        free = free.reshape(n)
+        unknown = ~free
+        stack = np.cumprod(unknown, axis=2)                    # unknown cells standing on the floor
+        unknown_h = stack.sum(2) * cell
+        unseen = ~free.any(2)
+        cols = n[0] * n[1]
+        return dict(lo=lo.tolist(), cell=cell, nx=int(n[0]), ny=int(n[1]), nz=int(n[2]),
+                    unknown_h=unknown_h, unseen=unseen,
+                    free_frac=float((unknown_h == 0).sum() / cols),
+                    unknown_frac=float(((unknown_h > 0) & ~unseen).sum() / cols),
+                    unseen_frac=float(unseen.sum() / cols))
 
     def obstacles(self, t, link=0.08, min_pts=3):
         """(verts, faces) per obstacle: hull of its points plus their floor footprint."""
