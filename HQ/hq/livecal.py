@@ -68,7 +68,7 @@ class LiveCal:
         self.strikes = [0] * self.n
         self.prev = [None] * self.n
         self.prev_t = [None] * self.n
-        self.still_count = 0
+        self.still_n = [0] * len(cams)   # consecutive new frames per camera with the marker still
         self.sigma = [None] * self.n        # per camera (position m, angle rad) from the fit
         self.capture_jitter_s = 0.06        # half a sensor frame at ~8 fps (measured stream rate)
         self.chi = None                     # residual RMS in units of each observation's sigma
@@ -106,9 +106,16 @@ class LiveCal:
         seen = [k for k, c in enumerate(corners) if c is not None]
         ts = [now if stamps is None else stamps[k] for k in range(self.n)]
         fresh = stamps is None or all(now - stamps[k] < 1.0 for k in seen)
-        still = bool(seen) and fresh and all(
-            self.prev[k] is not None and np.abs(corners[k] - self.prev[k]).max() < self.still_px
-            for k in seen)
+        # Stillness counts only frames a camera has newly delivered, so a frozen camera that
+        # keeps returning its last frame can't fake a stop. Frame age doesn't matter when the
+        # robot is still, so slow cameras (0.3 fps on a congested link, 6 Dec 2026) still give
+        # stopped keyframes; `fresh` only gates moving ones.
+        for k in range(self.n):
+            if corners[k] is None or self.prev[k] is None:
+                self.still_n[k] = 0
+            elif stamps is None or self.prev_t[k] is None or ts[k] > self.prev_t[k]:
+                moved = np.abs(corners[k] - self.prev[k]).max() >= self.still_px
+                self.still_n[k] = 0 if moved else self.still_n[k] + 1
         # marker speed in each camera (px/s) and each frame's offset from the mean frame time
         speed = [None] * self.n
         for k in seen:
@@ -123,8 +130,7 @@ class LiveCal:
         moving_ok = fresh and len(seen) >= 2 and all(speed[k] is not None for k in seen)
         self.prev = [None if c is None else np.asarray(c, float) for c in corners]
         self.prev_t = ts
-        self.still_count = self.still_count + 1 if still else 0
-        stopped = self.still_count >= self.still_frames
+        stopped = bool(seen) and all(self.still_n[k] >= self.still_frames for k in seen)
         if not (stopped or moving_ok) or not self._is_new(corners):
             return False
         if stopped:
