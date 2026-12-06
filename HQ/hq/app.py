@@ -159,7 +159,7 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False):
 
     period = 1.0 / cfg.get("rate_hz", 2.0)
     for s in streams:
-        s.wait_frame(timeout=15)
+        s.wait_frame(timeout=40)
     try:
         _loop(**locals())
     except KeyboardInterrupt:

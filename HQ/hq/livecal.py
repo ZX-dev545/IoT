@@ -69,6 +69,7 @@ class LiveCal:
         self.prev = [None] * self.n
         self.prev_t = [None] * self.n
         self.still_n = [0] * len(cams)   # consecutive new frames per camera with the marker still
+        self.still_since = [None] * len(cams)   # stamp of the first frame of that still run
         self.sigma = [None] * self.n        # per camera (position m, angle rad) from the fit
         self.capture_jitter_s = 0.06        # half a sensor frame at ~8 fps (measured stream rate)
         self.chi = None                     # residual RMS in units of each observation's sigma
@@ -113,9 +114,12 @@ class LiveCal:
         for k in range(self.n):
             if corners[k] is None or self.prev[k] is None:
                 self.still_n[k] = 0
+                self.still_since[k] = None if corners[k] is None else ts[k]
             elif stamps is None or self.prev_t[k] is None or ts[k] > self.prev_t[k]:
-                moved = np.abs(corners[k] - self.prev[k]).max() >= self.still_px
-                self.still_n[k] = 0 if moved else self.still_n[k] + 1
+                if np.abs(corners[k] - self.prev[k]).max() >= self.still_px:
+                    self.still_n[k], self.still_since[k] = 0, ts[k]
+                else:
+                    self.still_n[k] += 1
         # marker speed in each camera (px/s) and each frame's offset from the mean frame time
         speed = [None] * self.n
         for k in seen:
@@ -130,7 +134,15 @@ class LiveCal:
         moving_ok = fresh and len(seen) >= 2 and all(speed[k] is not None for k in seen)
         self.prev = [None if c is None else np.asarray(c, float) for c in corners]
         self.prev_t = ts
-        stopped = bool(seen) and all(self.still_n[k] >= self.still_frames for k in seen)
+        # A camera too slow to deliver two frames during a stop (one picture per 7-15 s on a
+        # weak link, 6 Dec 2026) is vouched for by a faster one: its frame counts as stopped if
+        # it was taken after another camera saw the robot come to rest, and that camera still
+        # sees it there. (0.5 s margin: the camera may return a slightly older frame.)
+        anchors = [j for j in seen if self.still_n[j] >= self.still_frames]
+        stopped = bool(anchors) and all(
+            self.still_n[k] >= self.still_frames or
+            any(j != k and ts[k] >= self.still_since[j] + 0.5 for j in anchors)
+            for k in seen)
         if not (stopped or moving_ok) or not self._is_new(corners):
             return False
         if stopped:

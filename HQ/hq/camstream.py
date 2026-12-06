@@ -108,7 +108,8 @@ class CamStream:
             host = self._ip or self.host
             t_req = time.time()
             try:
-                with urllib.request.urlopen(f"http://{host}:{self.http_port}/capture", timeout=self.timeout) as r:
+                with urllib.request.urlopen(f"http://{host}:{self.http_port}/capture",
+                                            timeout=max(self.timeout, 15.0)) as r:  # weak links trickle
                     jpg = r.read()
                 img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
                 if img is not None:

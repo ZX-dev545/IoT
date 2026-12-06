@@ -44,6 +44,13 @@ def local_sd(g, w=9):
     return np.sqrt(np.maximum(cv2.blur(g * g, (w, w)) - mu * mu, 0))
 
 
+
+def _pairs(cand, keep):
+    """The candidate pairs where keep is True. Only the per-pair arrays (i, j, X) are cut;
+    the corner lists p1, p2 stay whole (cutting every array whose length happened to equal
+    the pair count also cut p1 when the counts matched, and crashed: 6 Dec 2026)."""
+    return {k: (v[keep] if k in ("i", "j", "X") else v) for k, v in cand.items()}
+
 class DynamicObstacles:
     def __init__(self, lo, hi, cell=0.02, min_hits=2, max_age_s=20.0, floor_penalty=2,
                  floor_tau=0.08, search_dilate=31, refine=True):
@@ -106,14 +113,11 @@ class DynamicObstacles:
         cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi)
         keep = cf.floor_filter(cand, res1, res2)
         if keep.any():
-            sub = {k: (v[keep] if isinstance(v, np.ndarray) and len(v) == len(keep) else v)
-                   for k, v in cand.items()}
-            e = cf.edge_filter(sub, c1, c2, cf.segments(g1), cf.segments(g2))
+            e = cf.edge_filter(_pairs(cand, keep), c1, c2, cf.segments(g1), cf.segments(g2))
             keep[np.nonzero(keep)[0][~e]] = False
         if keep.any():
             ncc = np.full(len(keep), -1.0)
-            ncc[keep] = cf.ncc_scores({k: (v[keep] if isinstance(v, np.ndarray) and len(v) == len(keep) else v)
-                                       for k, v in cand.items()}, c1, c2, g1, g2, res2)
+            ncc[keep] = cf.ncc_scores(_pairs(cand, keep), c1, c2, g1, g2, res2)
             keep = cf.mutual_best(cand, ncc, keep & (ncc > 0.6))
         X = cand["X"][keep]
         self.map.add(X, t)
