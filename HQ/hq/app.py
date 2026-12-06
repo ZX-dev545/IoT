@@ -250,13 +250,30 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 psig = np.maximum(psig, p + np.linalg.norm(P - cams[k].centre, axis=1) * a) if len(P) else psig
             points = [[*np.round(q, 4).tolist(), round(float(c_), 2), round(float(e), 3)]
                       for q, c_, e in zip(P, conf, psig)]
+            # the robot proves space empty too: its own body, and its time-of-flight beam.
+            # Shrunk by the robot's position noise RELATIVE to the map: the cameras' absolute
+            # pose error moves the robot and every map point together (all are computed from
+            # the same camera poses), so it doesn't apply here; marker-corner noise (0.5 px,
+            # as in livecal) does. Shrinking by the absolute error (~9 cm) erased every box
+            # and cone (6 Dec 2026).
+            if robot is not None:
+                rpos = np.array([*robot["pos"][:2], lc.h])
+                rsig = max(0.5 * np.linalg.norm(rpos - cams[k].centre) / cams[k].K[0, 0] for k in (i, j))
+                dyn.add_robot_box(now, robot["pos"], robot["yaw"],
+                                  [v / 1000 for v in cfg["robot"]["body_mm"]], rsig)
+                if tof_rx is not None and near:
+                    from .tof import sensor_ray
+                    d = float(np.median([r["d"] for r in near])) / 1000 - tcfg["margin_mm"] / 1000
+                    o, u = sensor_ray(cfg, robot["pos"], robot["yaw"])
+                    dyn.add_tof_cone(now, o, u, d, np.radians(tcfg["model_half_angle_deg"]), rsig)
             meshes = dyn.obstacles(now)
-            sp = dyn.space(z_top=min(hi[2], 1.0))
+            sp = dyn.space(z_top=min(hi[2], 1.0), t=now)
             space = dict(lo=sp["lo"], cell=sp["cell"], nx=sp["nx"], ny=sp["ny"],
                          h=np.round(sp["unknown_h"], 3).ravel().tolist(),
                          unseen=sp["unseen"].astype(int).ravel().tolist(),
                          free=round(sp["free_frac"], 3), unknown=round(sp["unknown_frac"], 3),
-                         unseen_frac=round(sp["unseen_frac"], 3))
+                         unseen_frac=round(sp["unseen_frac"], 3),
+                         robot_only=round(sp["robot_only_frac"], 3), robot_marks=sp["robot_marks"])
         elif len(idx) >= 2:
             # older silhouette hull (--hull): pixels differing from the background pictures.
             # Robot pixels say nothing about what's behind it, so they must NOT carve: mark

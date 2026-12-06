@@ -45,6 +45,24 @@ def local_sd(g, w=9):
 
 
 
+def in_box(P, xy, yaw, half_l, half_w, height):
+    """Points inside an upright box on the floor: centre xy, heading yaw, half-length
+    half_l along the heading, half-width half_w, from z = 0 to height."""
+    d = P[:, :2] - np.asarray(xy, float)
+    c, s = np.cos(yaw), np.sin(yaw)
+    a, b = d[:, 0] * c + d[:, 1] * s, -d[:, 0] * s + d[:, 1] * c
+    return (np.abs(a) <= half_l) & (np.abs(b) <= half_w) & (P[:, 2] >= 0) & (P[:, 2] <= height)
+
+
+def in_cone(P, apex, axis, length, tan_half, inset=0.0):
+    """Points inside a cone (apex, unit axis, length along the axis, half-angle tan_half),
+    at least `inset` m inside its side and before its end."""
+    v = P - np.asarray(apex, float)
+    a = v @ axis
+    r = np.linalg.norm(v - a[:, None] * axis, axis=1)
+    return (a > 0) & (a <= length - inset) & (r <= a * tan_half - inset)
+
+
 def _pairs(cand, keep):
     """The candidate pairs where keep is True. Only the per-pair arrays (i, j, X) are cut;
     the corner lists p1, p2 stay whole (cutting every array whose length happened to equal
@@ -62,10 +80,65 @@ class DynamicObstacles:
         self.refine = refine
         self._H = {}                 # (pose version, i, j) -> floor homography i -> j
         self.last = {}
+        self.robot_free = []         # (t, "box" | "cone", params): space the robot proved empty
 
     def reset(self):
         self.map.clear()
         self._H = {}
+        self.robot_free = []
+
+    # --- free space from the robot itself ---------------------------------------------------
+    # The cameras only prove space empty where they see textured floor through it. The robot
+    # adds two more kinds of proof: wherever its body is (or was), nothing else stood; and its
+    # time-of-flight beam passed through empty space up to the reading. Both are remembered
+    # for max_age_s (obstacles move), shrunk by the robot's position noise relative to the map
+    # (sigma_m), and clear any map point inside them.
+
+    def add_robot_box(self, t, xy, yaw, size_m, sigma_m=0.0):
+        """The robot's body at this pose. size_m = (length, width, height); sigma_m = robot
+        position uncertainty (1 sigma), by which the box is shrunk."""
+        L, W, H = size_m
+        p = (np.asarray(xy[:2], float), float(yaw), L / 2 - sigma_m, W / 2 - sigma_m, float(H))
+        if p[2] <= 0 or p[3] <= 0:
+            return False
+        self.robot_free.append((t, "box", p))
+        self._clear_points(lambda P: in_box(P, *p))
+        return True
+
+    def add_tof_cone(self, t, apex, axis, length, half_angle_rad, sigma_m=0.0):
+        """The empty part of one time-of-flight reading: a cone from the sensor to just short
+        of the reading (the caller takes the margin off), shrunk by the pose uncertainty."""
+        axis = np.asarray(axis, float) / np.linalg.norm(axis)
+        p = (np.asarray(apex, float), axis, float(length), float(np.tan(half_angle_rad)), float(sigma_m))
+        if length - sigma_m < 0.05:
+            return False
+        self.robot_free.append((t, "cone", p))
+        self._clear_points(lambda P: in_cone(P, *p))
+        return True
+
+    def _clear_points(self, inside):
+        if not self.map.cells:
+            return
+        keys = list(self.map.cells)
+        P = np.array([self.map.cells[k][0] / self.map.cells[k][1] for k in keys])
+        for k, hit in zip(keys, inside(P)):
+            if hit:
+                del self.map.cells[k]
+
+    def _robot_free_at(self, G, t, pad):
+        """Which of the cell centres G lie wholly (pad = half a cell) inside space the robot
+        proved empty within the last max_age_s."""
+        if t is not None:
+            self.robot_free = [e for e in self.robot_free if t - e[0] <= self.map.max_age_s]
+        out = np.zeros(len(G), bool)
+        for _, kind, p in self.robot_free:
+            if kind == "box":
+                xy, yaw, hl, hw, h = p
+                out |= in_box(G, xy, yaw, hl - pad, hw - pad, h - pad)
+            else:
+                apex, axis, L, tan_h, sg = p
+                out |= in_cone(G, apex, axis, L, tan_h, inset=sg + pad)
+        return out
 
     def _floor_h(self, ci, cj, gi, gj, key):
         if key not in self._H:
@@ -105,9 +178,13 @@ class DynamicObstacles:
                 robot = cv2.dilate((rm > 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
                 search[robot] = 0
                 floor &= ~robot
-            r = int(round(pose_px[len(floors)]))
-            if r > 0:
-                floor = cv2.erode(floor.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
+            # Camera-pose uncertainty (pose_px, 1 sigma in pixels) blurs the floor evidence: a
+            # pixel counts as floor if most of its neighbourhood within that uncertainty does.
+            # (Eroding by it instead wiped out everything on a real floor, where floor evidence
+            # comes in small textured patches: 50k floor px -> 0 at 32 px, 6 Dec 2026.)
+            sg_px = float(pose_px[len(floors)])
+            if sg_px > 0.5:
+                floor = cv2.GaussianBlur(floor.astype(np.float32), (0, 0), sg_px) > 0.5
             masks.append(search)
             floors.append(floor)
         cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi)
@@ -144,12 +221,14 @@ class DynamicObstacles:
         P, conf = zip(*out)
         return np.array(P), np.array(conf)
 
-    def space(self, cell=0.05, z_top=None, margin_px=3):
+    def space(self, cell=0.05, z_top=None, margin_px=3, t=None):
         """What is known about the working volume this tick, in cells of `cell` m.
 
         A cell is FREE if some camera looks through it and sees floor there that both
         cameras agree is floor: the sight line from camera to floor is empty, and every
-        cell above the floor that projects onto that pixel lies on it. Everything else is
+        cell above the floor that projects onto that pixel lies on it. A cell is also FREE
+        if it lies wholly inside the robot's body or its time-of-flight beam within the
+        last max_age_s (add_robot_box, add_tof_cone). Everything else is
         UNKNOWN: hidden behind something, or outside what both cameras see. No thresholds
         beyond the floor test itself, so the map is blurry exactly where evidence is missing.
 
@@ -176,6 +255,9 @@ class DynamicObstacles:
             h, w = fm.shape
             ok = (z > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
             free[ok] |= fm[v[ok], u[ok]]
+        from_cams = free.copy()
+        free |= self._robot_free_at(G, t, cell / 2)
+        robot_only = (free & ~from_cams).reshape(n).any(2) & ~from_cams.reshape(n).any(2)
         free = free.reshape(n)
         unknown = ~free
         stack = np.cumprod(unknown, axis=2)                    # unknown cells standing on the floor
@@ -186,7 +268,8 @@ class DynamicObstacles:
                     unknown_h=unknown_h, unseen=unseen,
                     free_frac=float((unknown_h == 0).sum() / cols),
                     unknown_frac=float(((unknown_h > 0) & ~unseen).sum() / cols),
-                    unseen_frac=float(unseen.sum() / cols))
+                    unseen_frac=float(unseen.sum() / cols),
+                    robot_only_frac=float(robot_only.sum() / cols), robot_marks=len(self.robot_free))
 
     def obstacles(self, t, link=0.08, min_pts=3):
         """(verts, faces) per obstacle: hull of its points plus their floor footprint."""

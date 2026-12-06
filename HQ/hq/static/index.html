@@ -174,7 +174,8 @@ async function poll() {
       const st = s.stats, r = s.robot;
       document.getElementById("hud").textContent =
         `obstacles ${s.meshes.length}   ` + (s.space ? `corners ${s.points.length}\n` +
-          `floor: known free ${(100 * s.space.free).toFixed(0)}%   unknown ${(100 * s.space.unknown).toFixed(0)}%   unseen ${(100 * s.space.unseen_frac).toFixed(0)}%\n`
+          `floor: known free ${(100 * s.space.free).toFixed(0)}%   unknown ${(100 * s.space.unknown).toFixed(0)}%   unseen ${(100 * s.space.unseen_frac).toFixed(0)}%` +
+          (s.space.robot_only != null ? `   (robot alone proved ${(100 * s.space.robot_only).toFixed(0)}% free)` : '') + `\n`
           : `edges ${s.lines.length}\n`) +
         `robot ${r ? `(${r.pos[0].toFixed(3)}, ${r.pos[1].toFixed(3)}) m  ${(r.yaw * 180 / Math.PI).toFixed(0)}°  [${r.views} view${r.views > 1 ? "s" : ""}]` : "not seen"}\n` +
         (s.tof ? `ToF ${s.tof.d_mm ?? "–"} mm ${s.tof.status === 0 ? "" : "(invalid)"}  age ${s.tof.age_s ?? "–"} s  carved ${s.tof.cones}\n` : "") +
