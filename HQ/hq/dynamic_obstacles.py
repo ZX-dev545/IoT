@@ -68,10 +68,14 @@ class DynamicObstacles:
             self._H[key] = H
         return self._H[key]
 
-    def update(self, c1, c2, g1, g2, t, robot_masks=(None, None), version=0, lo=None, hi=None):
+    def update(self, c1, c2, g1, g2, t, robot_masks=(None, None), version=0, lo=None, hi=None,
+               pose_px=(0.0, 0.0)):
         """One tick. g1, g2: undistorted grey images. robot_masks: uint8 per view (nonzero =
         robot), or None. version: bump when camera poses change (floor mappings are cached).
-        lo, hi: working volume, if it changed. Returns the 3D points accepted this tick."""
+        lo, hi: working volume, if it changed. pose_px: how far (px) each camera's projections
+        may be off because its pose is uncertain; floor evidence is only trusted that far
+        inside the floor, so uncertain poses leave more space unknown and clear less.
+        Returns the 3D points accepted this tick."""
         if lo is not None:
             self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
         self.cams = (c1, c2)
@@ -94,6 +98,9 @@ class DynamicObstacles:
                 robot = cv2.dilate((rm > 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
                 search[robot] = 0
                 floor &= ~robot
+            r = int(round(pose_px[len(floors)]))
+            if r > 0:
+                floor = cv2.erode(floor.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
             masks.append(search)
             floors.append(floor)
         cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi)
@@ -112,7 +119,7 @@ class DynamicObstacles:
         self.map.add(X, t)
         self.map.carve([c1, c2], floors)
         self.last = dict(masks=masks, floors=floors, res=(res1, res2), accepted=X, n_candidates=len(keep),
-                         noise=sig)
+                         noise=sig, pose_px=tuple(pose_px))
         return X
 
     def points(self, t):

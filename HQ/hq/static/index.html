@@ -18,7 +18,7 @@
 </head>
 <body>
 <div id="hud">waiting for HQ…</div>
-<div id="legend"><span style="background:#4f8cff"></span>obstacle<span style="background:#ffd24a"></span>corner (bright = confident)<span style="background:#b8c2cc;opacity:.5"></span>unknown space<span style="background:#3a3350"></span>unseen floor<span style="background:#38d39f"></span>robot<span style="background:#aab4c0"></span>camera<span style="background:#ff7a59"></span>ToF beam</div>
+<div id="legend"><span style="background:#4f8cff"></span>obstacle<span style="background:#ffd24a"></span>corner (bright = confident, halo = position uncertainty)<span style="background:#b8c2cc;opacity:.5"></span>unknown space<span style="background:#3a3350"></span>unseen floor<span style="background:#38d39f"></span>robot<span style="background:#aab4c0"></span>camera<span style="background:#ff7a59"></span>ToF beam</div>
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -106,10 +106,20 @@ function buildSpace(sp) {
 }
 
 // Corners: dim = seen once, seen through since, or not seen for a while; bright = confident.
+// Each sits in a faint halo as wide as its position uncertainty (from the camera poses).
+const haloMat = new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.12, depthWrite: false });
+const unitSphere = new THREE.SphereGeometry(1, 12, 8);
 function buildPoints(pts) {
   const pos = [], col = [];
   const lo = new THREE.Color(0x5c5330), hi = new THREE.Color(0xffd24a), c = new THREE.Color();
   for (const [x, y, z, conf] of pts) { pos.push(x, y, z); c.copy(lo).lerp(hi, conf); col.push(c.r, c.g, c.b); }
+  const halos = pts.filter(q => q.length > 4 && q[4] > 0.01);
+  if (halos.length) {
+    const im = new THREE.InstancedMesh(unitSphere, haloMat, halos.length), m = new THREE.Matrix4();
+    halos.forEach((q, n) => { const r = Math.min(q[4], 0.5);
+      im.setMatrixAt(n, m.compose(new THREE.Vector3(q[0], q[1], q[2]), new THREE.Quaternion(), new THREE.Vector3(r, r, r))); });
+    im.renderOrder = 2; dynamic.add(im);
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
@@ -168,8 +178,10 @@ async function poll() {
           : `edges ${s.lines.length}\n`) +
         `robot ${r ? `(${r.pos[0].toFixed(3)}, ${r.pos[1].toFixed(3)}) m  ${(r.yaw * 180 / Math.PI).toFixed(0)}°  [${r.views} view${r.views > 1 ? "s" : ""}]` : "not seen"}\n` +
         (s.tof ? `ToF ${s.tof.d_mm ?? "–"} mm ${s.tof.status === 0 ? "" : "(invalid)"}  age ${s.tof.age_s ?? "–"} s  carved ${s.tof.cones}\n` : "") +
-        (s.livecal ? `cameras ${s.livecal.registered.join(", ") || "none yet"}  keyframes ${s.livecal.keyframes}  rms ${s.livecal.rms_px ?? "–"} px` +
-          `${s.livecal.settled < 2 ? "  (3D waits for 2 settled cameras: stop the robot in new spots)" : ""}\n` : "") +
+        (s.livecal ? `cameras ${s.livecal.registered.join(", ") || "none yet"}  keyframes ${s.livecal.keyframes} (${s.livecal.moving_keyframes ?? 0} moving)  rms ${s.livecal.rms_px ?? "–"} px` +
+          `${s.livecal.settled < 2 ? "  (3D starts once both cameras are placed: drive where both see the robot)" : ""}\n` +
+          (s.livecal.sigma ? `camera pose uncertainty ` + Object.entries(s.livecal.sigma).map(([k, v]) =>
+            `${k} ${v ? `±${v.pos_cm} cm ±${v.angle_deg}°` : "–"}`).join("   ") + "\n" : "") : "") +
         `proc ${st.proc_ms} ms   frame skew ${st.frame_skew_ms} ms\n` +
         `fps ${Object.entries(st.fps).map(([k, v]) => `${k}:${v}`).join("  ")}`;
     }

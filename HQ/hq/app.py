@@ -120,7 +120,8 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False):
     if fixed:
         lc.fix()
         print("using the camera poses saved by `hq extrinsics` (cameras must not have moved since)")
-    streams = open_streams(cfg)
+    # snapshots at the loop rate instead of full-rate streams: keeps the cameras cool
+    streams = open_streams(cfg, snapshot_hz=cfg.get("snapshot_hz"))
     bgs = []
     for n in (names if hull else []):
         p = os.path.join(cfg["calib_dir"], f"{n}_background.png")
@@ -145,8 +146,9 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False):
     server.set_static(cameras=[], region=None, static_version=0,
                       robot_body_m=[v / 1000 for v in cfg["robot"]["body_mm"]])
     print(f"viewer: http://localhost:{server.port}")
-    print("Cameras register themselves from the robot marker: drive the robot and stop it for a "
-          "second in different spots and headings. The first stop is the map origin.")
+    print("Cameras register themselves from the robot marker: just drive the robot where both cameras "
+          "can see it; no stops needed. The map starts blurry and sharpens as the camera poses do. "
+          "Where the robot is first seen is the map origin.")
     seen_version = seen_epoch = -1
     settled = []
     rec = None
@@ -234,11 +236,20 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
         if len(idx) >= 2 and dyn is not None:
             i, j = idx[:2]
             now = time.time()
+            # pose uncertainty -> pixels (how far a projection may be off) and metres (per point)
+            sg = [lc.pose_sigma(k) for k in (i, j)]
+            mid = np.r_[(lo[:2] + hi[:2]) / 2, 0.0]
+            pose_px = [cams[k].K[0, 0] * (a + p / max(np.linalg.norm(cams[k].centre - mid), 0.3))
+                       for k, (p, a) in zip((i, j), sg)]
             dyn.update(cams[i], cams[j], grays[i], grays[j], now, robot_masks=(robot_px[i], robot_px[j]),
-                       version=lc.version, lo=lo, hi=hi)
+                       version=lc.version, lo=lo, hi=hi, pose_px=pose_px)
             masks[i], masks[j] = dyn.last["masks"]
             P, conf = dyn.points_conf(now)
-            points = [[*np.round(p, 4).tolist(), round(float(c_), 2)] for p, c_ in zip(P, conf)]
+            psig = np.zeros(len(P))
+            for k, (p, a) in zip((i, j), sg):
+                psig = np.maximum(psig, p + np.linalg.norm(P - cams[k].centre, axis=1) * a) if len(P) else psig
+            points = [[*np.round(q, 4).tolist(), round(float(c_), 2), round(float(e), 3)]
+                      for q, c_, e in zip(P, conf, psig)]
             meshes = dyn.obstacles(now)
             sp = dyn.space(z_top=min(hi[2], 1.0))
             space = dict(lo=sp["lo"], cell=sp["cell"], nx=sp["nx"], ny=sp["ny"],

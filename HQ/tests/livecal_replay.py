@@ -52,7 +52,7 @@ def main():
     t = 0.0
     for k, s in enumerate(stops):
         obs = [s[0], s[1]]
-        lc.update([o + 6.0 for o in obs], now=t)                       # still driving
+        lc.update([None, None], now=t)                                  # driving (between stops)
         t += 0.5
         for _ in range(3):                                              # stands still ~1.5 s
             lc.update([o + rng.normal(0, 0.15, o.shape) for o in obs], now=t)
@@ -61,9 +61,15 @@ def main():
             st = lc.status()
             if all(lc.registered):
                 a, dmm, h = compare(lc.cams, ref)
+                sg = [lc.sigma[i] for i in range(2)]
+                if all(x is not None for x in sg):
+                    sp = 1000 * np.hypot(sg[0][0], sg[1][0])
+                    sa = np.degrees(np.hypot(sg[0][1], sg[1][1]))
+                    claim = f"; reported uncertainty (1 sigma) {sa:.2f} deg / {sp:.0f} mm"
+                else:
+                    claim = "; no uncertainty yet"
                 print(f"  after {k + 1:2d} stops: {st['keyframes']:2d} keyframes, rms {st['rms_px']} px; "
-                      f"cam2 relative to cam1 off by {a:.2f} deg / {dmm:.0f} mm; heights off "
-                      f"{h[0]:+.0f} / {h[1]:+.0f} mm")
+                      f"cam2 relative to cam1 off by {a:.2f} deg / {dmm:.0f} mm{claim}")
             else:
                 print(f"  after {k + 1:2d} stops: registered {st['registered']}")
     print(f"  settled cameras: {[c.name for c in lc.settled()]}")

@@ -158,9 +158,13 @@ def teleop(cfg):
     if not ack.tof:
         explain_tof(link.diag())
     print("  w/s forward/back   a/d spin left/right   q/e curve left/right   space stop\n"
-          "  +/- speed          x quit\n"
-          "  A key keeps the robot moving until you press space or another key.")
-    speed, cmd = 0.5, (0.0, 0.0)
+          "  +/- speed          c creep on/off      x quit\n"
+          "  A key keeps the robot moving until you press space or another key.\n"
+          "  Creep (on by default): 0.25 s bursts with 1.25 s pauses. Slower than the motors can\n"
+          "  turn continuously, and every pause gives the cameras a still view of the marker.")
+    speed, cmd = 0.4, (0.0, 0.0)
+    creep, burst_s, pause_s = True, 0.25, 1.25
+    t_cycle = time.time()
     moves = {"w": (1, 1), "s": (-1, -1), "a": (-1, 1), "d": (1, -1), "q": (0.5, 1), "e": (1, 0.5)}
     try:
         while True:
@@ -177,9 +181,22 @@ def teleop(cfg):
                     speed = min(1.0, speed + 0.1)
                 elif k in "-_":
                     speed = max(0.1, speed - 0.1)
-            ack = link.drive(cmd[0] * speed, cmd[1] * speed, ms=500) if cmd != (0.0, 0.0) else link.ping()
+                elif k == "c":
+                    creep = not creep
+            moving = cmd != (0.0, 0.0)
+            if moving and creep:
+                phase = (time.time() - t_cycle) % (burst_s + pause_s)
+                if phase < burst_s:            # the robot stops by itself when ms runs out
+                    ack = link.drive(cmd[0] * speed, cmd[1] * speed, ms=max(int(1000 * (burst_s - phase)), 50))
+                else:
+                    ack = link.ping()
+            elif moving:
+                ack = link.drive(cmd[0] * speed, cmd[1] * speed, ms=500)
+            else:
+                ack = link.ping()
+                t_cycle = time.time()           # the next key starts with a burst
             state = str(ack) if ack else "NO REPLY"
-            print(f"\r  speed {speed:.1f}  cmd {cmd[0]*speed:+.2f} {cmd[1]*speed:+.2f}  {state}".ljust(100),
+            print(f"\r  speed {speed:.1f}{' creep' if creep else ''}  cmd {cmd[0]*speed:+.2f} {cmd[1]*speed:+.2f}  {state}".ljust(100),
                   end="", flush=True)
             time.sleep(0.15)
     except KeyboardInterrupt:

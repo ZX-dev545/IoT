@@ -46,6 +46,7 @@
   },
   "region": null,
   "rate_hz": 2.0,
+  "snapshot_hz": 2.0,
   "viewer_port": 8000,
   "calib_dir": "calib",
   "tof": {

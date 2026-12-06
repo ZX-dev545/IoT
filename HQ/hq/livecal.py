@@ -4,8 +4,13 @@ The cameras can be put anywhere and moved during a run. The only fixed inputs ar
 camera's intrinsics (calib/<cam>.json, a one-off per lens) and the robot marker's size
 and height. Camera poses are worked out continuously from the robot marker:
 
-- Keyframes: whenever the robot stands still (its marker hasn't moved in any camera for
-  ~1 s) somewhere new, every camera's view of the marker is stored.
+- Keyframes: whenever the robot is somewhere new (or at a new heading), every camera's
+  view of the marker is stored. No stopping needed: a keyframe can be taken while the
+  robot drives, if at least two cameras see it. The two cameras' frames are taken at
+  slightly different times, so a moving marker is in a slightly different place in each;
+  every observation carries its own noise level, sigma = sqrt(0.5^2 + (v * dt)^2) px, with
+  v the marker's speed in that camera (px/s) and dt that frame's offset from the mean
+  frame time. A stop is simply the case v = 0.
 - The world frame is the robot's pose at the first keyframe: origin under the marker,
   x along the robot's forward direction, z up. So the map starts where the robot starts.
 - A camera is registered from the first keyframe that it shares with an already-placed
@@ -15,8 +20,10 @@ and height. Camera poses are worked out continuously from the robot marker:
   other cameras give. After two such keyframes its old observations are dropped and it
   is registered again from scratch.
 
-Accuracy grows with keyframes: the first single-view placement is rough (cm and
-degrees); after ~10 well-spread keyframes it matches the old offline calibration.
+Accuracy grows with keyframes, and is reported rather than waited for: the bundle
+adjustment's Jacobian gives each camera's position and angle uncertainty (sigma), which
+the map uses to blur itself. The first placement is rough (cm and degrees); after ~10
+well-spread keyframes it matches the old offline calibration.
 """
 import threading
 import time
@@ -60,7 +67,11 @@ class LiveCal:
         self.moved_px, self.max_stops = moved_px, max_stops
         self.strikes = [0] * self.n
         self.prev = [None] * self.n
+        self.prev_t = [None] * self.n
         self.still_count = 0
+        self.sigma = [None] * self.n        # per camera (position m, angle rad) from the fit
+        self.capture_jitter_s = 0.06        # half a sensor frame at ~8 fps (measured stream rate)
+        self.chi = None                     # residual RMS in units of each observation's sigma
         self.rms = None
         self.version = 0                   # bumped whenever camera poses change
         self.epoch = 0                     # bumped when the map restarts in a new world frame
@@ -92,29 +103,59 @@ class LiveCal:
         if getattr(self, "fixed", False):
             return False
         now = time.time() if now is None else now
-        seen =[k for k, c in enumerate(corners) if c is not None]
+        seen = [k for k, c in enumerate(corners) if c is not None]
+        ts = [now if stamps is None else stamps[k] for k in range(self.n)]
         fresh = stamps is None or all(now - stamps[k] < 1.0 for k in seen)
         still = bool(seen) and fresh and all(
             self.prev[k] is not None and np.abs(corners[k] - self.prev[k]).max() < self.still_px
             for k in seen)
+        # marker speed in each camera (px/s) and each frame's offset from the mean frame time
+        speed = [None] * self.n
+        for k in seen:
+            if self.prev[k] is not None and self.prev_t[k] is not None and ts[k] > self.prev_t[k]:
+                speed[k] = float(np.abs(corners[k] - self.prev[k]).max() / (ts[k] - self.prev_t[k]))
+        t_ref = np.mean([ts[k] for k in seen]) if seen else now
+        # timing error: the stamps' spread plus the camera's own frame-buffer age (up to one
+        # sensor frame, ~1/8 s at the measured 8 fps; half of that on average)
+        sig = [None if c is None or speed[k] is None
+               else float(np.hypot(0.5, speed[k] * (abs(ts[k] - t_ref) + self.capture_jitter_s)))
+               for k, c in enumerate(corners)]
+        moving_ok = fresh and len(seen) >= 2 and all(speed[k] is not None for k in seen)
         self.prev = [None if c is None else np.asarray(c, float) for c in corners]
+        self.prev_t = ts
         self.still_count = self.still_count + 1 if still else 0
-        if self.still_count < self.still_frames or not self._is_new(corners):
+        stopped = self.still_count >= self.still_frames
+        if not (stopped or moving_ok) or not self._is_new(corners):
             return False
-        self._add_keyframe([None if c is None else np.asarray(c, float) for c in corners])
+        if stopped:
+            sig = [None if c is None else 0.5 for c in corners]
+        self._add_keyframe([None if c is None else np.asarray(c, float) for c in corners], sig)
         return True
 
-    def settled(self, min_keyframes=6, max_rms=1.0):
-        """Registered cameras whose poses are trustworthy enough to carve with."""
+    def settled(self, max_chi=3.0):
+        """Registered cameras whose poses have been fitted with an uncertainty, and whose
+        observations agree with the fit to within their own noise (residuals under max_chi
+        sigma on average). No minimum number of keyframes: an early pose is used straight
+        away, with its (large) uncertainty, and the map is blurred accordingly."""
         if getattr(self, "fixed", False):
             return list(self.cams)
-        if self.rms is None or self.rms > max_rms:
+        if self.chi is None or self.chi > max_chi:
             return []
-        return [c for k, c in enumerate(self.cams) if self.registered[k] and self._views(k) >= min_keyframes]
+        return [c for k, c in enumerate(self.cams) if self.registered[k] and self.sigma[k] is not None]
+
+    def pose_sigma(self, k):
+        """(position m, angle rad) uncertainty of camera k, or (0, 0) for fixed poses."""
+        if getattr(self, "fixed", False):
+            return 0.0, 0.0
+        return self.sigma[k]
 
     def status(self):
         return dict(registered=[c.name for c, r in zip(self.cams, self.registered) if r],
                     keyframes=len(self.stops), rms_px=None if self.rms is None else round(self.rms, 2),
+                    moving_keyframes=sum(any(x is not None and x > 0.5 for x in st["sig"]) for st in self.stops),
+                    sigma={c.name: None if sg is None else dict(pos_cm=round(100 * sg[0], 1),
+                                                                angle_deg=round(float(np.degrees(sg[1])), 2))
+                           for c, sg in zip(self.cams, self.sigma)},
                     views_per_cam={c.name: sum(st["obs"][k] is not None for st in self.stops)
                                    for k, c in enumerate(self.cams)})
 
@@ -138,11 +179,11 @@ class LiveCal:
                 return True
         return False
 
-    def _add_keyframe(self, obs):
+    def _add_keyframe(self, obs, sig=None):
         with self.lock:
-            st = dict(obs=obs, x=None)
+            st = dict(obs=obs, x=None, sig=sig if sig is not None else [None if o is None else 0.5 for o in obs])
             if self.stops:
-                self._check_moved(obs)                      # may restart the map (empties stops)
+                self._check_moved(obs, st["sig"])           # may restart the map (empties stops)
             if not self.stops:
                 st["x"] = np.zeros(3)                       # the robot's first pose = world origin
             else:
@@ -155,11 +196,29 @@ class LiveCal:
             self._place_pending()
             self._register_new(st)
             self._place_pending()
+            before = list(self.registered)
             self._bundle_adjust()
+            new = [k for k in range(self.n) if self.registered[k] and not getattr(self, "_trusted", [False] * self.n)[k]]
+            if self.chi is not None and self.chi > 3.0 and new and any(before):
+                # the newest placement doesn't fit its own sightings (a mirror-image pose from
+                # sightings too close together, typically): undo it and wait for more spread
+                k = new[-1] if len(new) > 1 else new[0]
+                if sum(self.registered) > 1 and k != self._first_cam():
+                    self.registered[k] = False
+                    self.sigma[k] = None
+                    self.log(f"[livecal] {self.cams[k].name}: placement doesn't fit its sightings "
+                             f"({self.chi:.1f} sigma); waiting for more spread-out views")
+                    self._bundle_adjust()
+            self._trusted = [r and (self.chi is not None and self.chi <= 3.0) or t
+                             for r, t in zip(self.registered, getattr(self, "_trusted", [False] * self.n))]
             self.version += 1
         self.log(f"[livecal] keyframe {len(self.stops)}: " +
                  ", ".join(f"{c.name} {'ok' if r else '-'}" for c, r in zip(self.cams, self.registered)) +
                  ("" if self.rms is None else f"  rms {self.rms:.2f} px"))
+
+    def _first_cam(self):
+        st = self.stops[0] if self.stops else None
+        return None if st is None else next((k for k, o in enumerate(st["obs"]) if o is not None), None)
 
     def _pnp_marker_to_cam(self, cam, c):
         """Marker->camera pose from one view; of IPPE's two planar solutions take the one
@@ -230,7 +289,7 @@ class LiveCal:
         uv, z = self.cams[k].project(_corners_world([rp[0][0], rp[0][1], rp[1]], self.s, self.h))
         return float(np.sqrt(np.mean(np.sum((uv - obs[k]) ** 2, axis=1)))) if np.all(z > 0) else 1e9
 
-    def _check_moved(self, obs):
+    def _check_moved(self, obs, sig):
         """Has a camera moved? Only cameras with enough keyframes are judged: early on the
         poses are still rough and disagree for that reason alone.
 
@@ -240,12 +299,12 @@ class LiveCal:
         current pose (relocalisation): the old frame can't be carried over reliably."""
         reg = [k for k in range(self.n) if self.registered[k] and obs[k] is not None
                and self._views(k) >= 5]
-        if len(reg) < 2:
-            return
+        if len(reg) < 2 or self.chi is None or self.chi > 3.0:
+            return                     # an inconsistent fit is not evidence that a camera moved
         bad = []
         for k in reg:
             e = self._disagreement(k, obs, [j for j in reg if j != k])
-            if e is not None and e > self.moved_px:
+            if e is not None and e > max(self.moved_px, 4 * max(x for x in sig if x is not None)):
                 bad.append((k, e))
         if not bad:
             self.strikes = [0] * self.n
@@ -270,21 +329,26 @@ class LiveCal:
         self.registered = [False] * self.n
         self.strikes = [0] * self.n
         self.rms = None
+        self.chi = None
+        self.sigma = [None] * self.n
+        self._trusted = [False] * self.n
         self.epoch += 1
 
     def _forget(self, k):
         self.log(f"[livecal] {self.cams[k].name} has moved: re-registering it")
         self.registered[k] = False
         self.strikes[k] = 0
+        self.sigma[k] = None
         for st in self.stops:
             st["obs"][k] = None
+            st["sig"][k] = None
         self.stops = [self.stops[0]] + [st for st in self.stops[1:] if any(o is not None for o in st["obs"])]
 
     # ------------------------------------------------------------------ bundle adjustment
     def _bundle_adjust(self):
         ks = [k for k in range(self.n) if self.registered[k]]
         sts = [st for st in self.stops if st["x"] is not None]
-        obs = [(i, j, st["obs"][k]) for j, st in enumerate(sts) for i, k in enumerate(ks)
+        obs = [(i, j, st["obs"][k], st["sig"][k]) for j, st in enumerate(sts) for i, k in enumerate(ks)
                if st["obs"][k] is not None]
         if len(sts) < 2 or not obs:
             return
@@ -297,20 +361,20 @@ class LiveCal:
         def residuals(p):
             poses, xs = unpack(p)
             out = np.empty(8 * len(obs))
-            for m, (i, j, o) in enumerate(obs):
+            for m, (i, j, o, sg) in enumerate(obs):
                 uv, _ = cv2.projectPoints(_corners_world(xs[j], self.s, self.h), poses[i, :3], poses[i, 3:],
                                           self.cams[ks[i]].K, None)
-                out[8 * m:8 * m + 8] = (uv.reshape(4, 2) - o).ravel()
+                out[8 * m:8 * m + 8] = (uv.reshape(4, 2) - o).ravel() / sg
             return out
 
         A = lil_matrix((8 * len(obs), npar), dtype=int)
-        for m, (i, j, _) in enumerate(obs):
+        for m, (i, j, _, _) in enumerate(obs):
             A[8 * m:8 * m + 8, 6 * i:6 * i + 6] = 1
             if j > 0:
                 A[8 * m:8 * m + 8, 6 * nc + 3 * (j - 1):6 * nc + 3 * j] = 1
         p0 = np.concatenate([np.r_[cv2.Rodrigues(self.cams[k].R)[0].ravel(), self.cams[k].t] for k in ks] +
                             [st["x"] for st in sts[1:]])
-        sol = least_squares(residuals, p0, jac_sparsity=A, loss="huber", f_scale=2.0,
+        sol = least_squares(residuals, p0, jac_sparsity=A, loss="huber", f_scale=4.0,
                             x_scale="jac", max_nfev=60)
         poses, xs = unpack(sol.x)
         for i, k in enumerate(ks):
@@ -318,4 +382,39 @@ class LiveCal:
             self.cams[k].t = poses[i, 3:].copy()
         for st, x in zip(sts, xs):
             st["x"] = x
-        self.rms = float(np.sqrt(np.mean(sol.fun ** 2)))
+        w = np.repeat([sg for _, _, _, sg in obs], 8)
+        self.rms = float(np.sqrt(np.mean((sol.fun * w) ** 2)))        # px
+        dof = max(len(sol.fun) - npar, 1)
+        self.chi = float(np.sqrt(np.sum(sol.fun ** 2) / dof))          # in units of sigma
+        self._covariance(sol, ks, nc)
+
+    def _covariance(self, sol, ks, nc):
+        """Each camera's position and angle uncertainty from the fit: covariance =
+        (J^T J)^-1, scaled up (never down) by how badly the residuals exceed their sigmas.
+        Relative to the world frame, which the first keyframe fixes."""
+        J = sol.jac.toarray() if hasattr(sol.jac, "toarray") else np.asarray(sol.jac)
+        try:
+            cov = np.linalg.pinv(J.T @ J) * max(1.0, self.chi ** 2)
+        except np.linalg.LinAlgError:
+            return
+        for i, k in enumerate(ks):
+            C6 = cov[6 * i:6 * i + 6, 6 * i:6 * i + 6]
+            p = np.r_[cv2.Rodrigues(self.cams[k].R)[0].ravel(), self.cams[k].t]
+
+            def centre(q):
+                R = cv2.Rodrigues(q[:3])[0]
+                return -R.T @ q[3:]
+            Jc = np.zeros((3, 6))
+            for a in range(6):
+                d = np.zeros(6); d[a] = 1e-6
+                Jc[:, a] = (centre(p + d) - centre(p - d)) / 2e-6
+            pos = float(np.sqrt(max(np.trace(Jc @ C6 @ Jc.T), 0)))
+            ang = float(np.sqrt(max(np.trace(C6[:3, :3]), 0)))
+            # Systematic part that more keyframes can't average away: blur pulls a small
+            # marker's corners ~0.5 px inward (measured, see CLAUDE.md), so the marker reads
+            # small by 0.5 px / its side and every distance from the origin scales with it.
+            sides = [np.linalg.norm(np.roll(st["obs"][k], 1, 0) - st["obs"][k], axis=1).mean()
+                     for st in self.stops if st["obs"][k] is not None]
+            scale = 0.5 / max(np.median(sides), 1.0) if sides else 0.0
+            pos = float(np.hypot(pos, scale * np.linalg.norm(self.cams[k].centre)))
+            self.sigma[k] = (pos, ang)
