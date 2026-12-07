@@ -34,7 +34,8 @@ import numpy as np
 from .geometry import fundamental, triangulate_points
 from .sparse3d import detect_corners, describe, _epi_dist
 
-_lsd = None
+import threading
+_tls = threading.local()
 Z = np.array([0, 0, 1.0])
 
 
@@ -78,10 +79,12 @@ def floor_filter(cand, res1, res2, tau=0.12):
 # --- edge directions (Manhattan) ----------------------------------------------------------
 
 def segments(gray, min_len=12):
-    global _lsd
-    if _lsd is None:
-        _lsd = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD)
-    s = _lsd.detect(gray)[0]
+    # one detector per thread: the scene thread (scene.py) runs LSD alongside the main loop,
+    # and a shared detector crashes (assertion in region2rect, 6 Dec 2026)
+    lsd = getattr(_tls, "lsd", None)
+    if lsd is None:
+        lsd = _tls.lsd = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD)
+    s = lsd.detect(gray)[0]
     if s is None:
         return np.zeros((0, 2, 2))
     s = s.reshape(-1, 2, 2).astype(float)

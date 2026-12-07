@@ -41,15 +41,47 @@ def overlap_mask(H, size_i, size_j, margin=10):
     return cv2.erode(m, np.ones((2 * margin + 1, 2 * margin + 1), np.uint8)) > 0
 
 
-_sift = None
+def floor_from_pairs(H0, pi, pj, size_i, gate_px, thr_px=3.0, min_inliers=12):
+    """The floor mapping i -> j fitted to matched point pairs (pi in camera i, pj in j), for
+    when the cameras see the floor from too different sides for SIFT. The pairs come from
+    the placement search (consensus.py: matched corners and the sheet's corners), so they
+    lie on any surface; the plane they mostly lie on is taken as the floor ONLY if it maps
+    the overlap within gate_px of the pose-based floor H0 (gate = 3 sigma of how far the
+    placements' uncertainty can move a floor point in the picture). A box top or a wall
+    is further from the predicted floor than that unless the placement is too unsure to
+    tell them apart, and then nothing is known anyway. Returns (H, n_inliers) or (H0, 0)."""
+    pi, pj = np.asarray(pi, np.float64).reshape(-1, 2), np.asarray(pj, np.float64).reshape(-1, 2)
+    if len(pi) < min_inliers:
+        return H0, 0
+    # only pairs the prediction already puts near each other can be floor
+    pred = cv2.perspectiveTransform(pi[:, None], H0)[:, 0]
+    near = np.linalg.norm(pred - pj, axis=1) < gate_px
+    if near.sum() < min_inliers:
+        return H0, 0
+    H, inl = cv2.findHomography(pi[near], pj[near], cv2.RANSAC, thr_px)
+    n = 0 if inl is None else int(inl.sum())
+    if H is None or n < min_inliers:
+        return H0, 0
+    w, h = size_i
+    g = np.float64([[x, y] for x in np.linspace(0, w, 9) for y in np.linspace(0, h, 7)])
+    a, b = cv2.perspectiveTransform(g[:, None], H0)[:, 0], cv2.perspectiveTransform(g[:, None], H)[:, 0]
+    # compare only where camera i's view lands inside a generous frame around camera j's
+    ok = np.isfinite(a).all(1) & (np.abs(a).max(1) < 4 * max(w, h))
+    if not ok.any() or np.median(np.linalg.norm(a[ok] - b[ok], axis=1)) > gate_px:
+        return H0, 0
+    return H / H[2, 2], n
+
+
+import threading
+_tls = threading.local()      # one SIFT per thread (scene.py runs alongside the loop)
 
 
 def refine_floor_homography(gi, gj, H0, max_shift_px=40, min_inliers=25):
     """Refine the pose-based floor mapping H0 (i -> j) on floor texture.
     gi, gj: grey, undistorted images. Returns (H, n_inliers); H0 unchanged if it fails."""
-    global _sift
+    _sift = getattr(_tls, 'sift', None)
     if _sift is None:
-        _sift = cv2.SIFT_create(nfeatures=6000, contrastThreshold=0.02)
+        _sift = _tls.sift = cv2.SIFT_create(nfeatures=6000, contrastThreshold=0.02)
     size = (gj.shape[1], gj.shape[0])
     valid = cv2.erode(overlap_mask(H0, (gi.shape[1], gi.shape[0]), size).astype(np.uint8) * 255,
                       np.ones((15, 15), np.uint8))

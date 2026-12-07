@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from . import cornerfilters as cf
-from .parallax import floor_homography, refine_floor_homography, residual_map
+from .parallax import floor_from_pairs, floor_homography, refine_floor_homography, residual_map
 from .sparse3d import PointMap, cluster, supported_hulls
 
 
@@ -78,14 +78,28 @@ class DynamicObstacles:
         self.floor_tau = floor_tau
         self.dil = np.ones((search_dilate, search_dilate), np.uint8)
         self.refine = refine
-        self._H = {}                 # (pose version, i, j) -> floor homography i -> j
+        self._H = {}                 # (pose version, i, j, pairs tag) -> floor homography i -> j
+        self._fit_n = {}             # same key -> floor points the mapping was fitted on (0: poses only)
+        self.plane_fit = {}
         self.last = {}
+        self.cams = ()
         self.robot_free = []         # (t, "box" | "cone", params): space the robot proved empty
 
     def reset(self):
         self.map.clear()
         self._H = {}
+        self.last = {}
+        self.cams = ()
         self.robot_free = []
+
+    def set_region(self, lo, hi):
+        self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
+
+    def add_tof_hit(self, t, X):
+        """Where a time-of-flight reading ended there is something (the beam is pitched up,
+        so it doesn't end on the floor). Goes into the map like a matched corner: it needs
+        min_hits readings in the same cell to count, and fades if not seen again."""
+        self.map.add(np.atleast_2d(np.asarray(X, float)), t)
 
     # --- free space from the robot itself ---------------------------------------------------
     # The cameras only prove space empty where they see textured floor through it. The robot
@@ -125,50 +139,80 @@ class DynamicObstacles:
             if hit:
                 del self.map.cells[k]
 
-    def _robot_free_at(self, G, t, pad):
-        """Which of the cell centres G lie wholly (pad = half a cell) inside space the robot
-        proved empty within the last max_age_s."""
+    def _robot_free_into(self, free, xs, ys, zs, t, pad):
+        """Mark (in the (nx, ny, nz) array free) the cells that lie wholly (pad = half a cell)
+        inside space the robot proved empty within the last max_age_s. Each box or cone only
+        tests the cells inside its own bounding box."""
         if t is not None:
             self.robot_free = [e for e in self.robot_free if t - e[0] <= self.map.max_age_s]
-        out = np.zeros(len(G), bool)
+        cell = xs[1] - xs[0] if len(xs) > 1 else 2 * pad
         for _, kind, p in self.robot_free:
             if kind == "box":
                 xy, yaw, hl, hw, h = p
-                out |= in_box(G, xy, yaw, hl - pad, hw - pad, h - pad)
+                r = np.hypot(hl, hw)
+                bb = (xy[0] - r, xy[0] + r, xy[1] - r, xy[1] + r, h)
             else:
                 apex, axis, L, tan_h, sg = p
-                out |= in_cone(G, apex, axis, L, tan_h, inset=sg + pad)
-        return out
+                end = apex + L * axis
+                r = L * tan_h
+                bb = (min(apex[0], end[0]) - r, max(apex[0], end[0]) + r,
+                      min(apex[1], end[1]) - r, max(apex[1], end[1]) + r, max(apex[2], end[2]) + r)
+            i0, i1 = np.searchsorted(xs, bb[0] - cell), np.searchsorted(xs, bb[1] + cell)
+            j0, j1 = np.searchsorted(ys, bb[2] - cell), np.searchsorted(ys, bb[3] + cell)
+            k1 = np.searchsorted(zs, bb[4] + cell)
+            if i1 <= i0 or j1 <= j0 or k1 == 0:
+                continue
+            G = np.stack(np.meshgrid(xs[i0:i1], ys[j0:j1], zs[:k1], indexing="ij"), -1).reshape(-1, 3)
+            if kind == "box":
+                inside = in_box(G, xy, yaw, hl - pad, hw - pad, h - pad)
+            else:
+                inside = in_cone(G, apex, axis, L, tan_h, inset=sg + pad)
+            free[i0:i1, j0:j1, :k1] |= inside.reshape(i1 - i0, j1 - j0, k1)
 
-    def _floor_h(self, ci, cj, gi, gj, key):
+    def _floor_h(self, ci, cj, gi, gj, key, pairs=None, gate_px=0.0):
         if key not in self._H:
+            if len(self._H) > 16:
+                self._H, self._fit_n = {}, {}
             H = floor_homography(ci, cj)
+            n = 0
+            if pairs is not None:
+                H, n = floor_from_pairs(H, pairs[0], pairs[1], (gi.shape[1], gi.shape[0]), gate_px)
+            self._fit_n[key] = n
             if self.refine:
                 H, _ = refine_floor_homography(gi, gj, H)
             self._H[key] = H
+        self.plane_fit[key[1:3]] = self._fit_n.get(key, 0)
         return self._H[key]
 
     def update(self, c1, c2, g1, g2, t, robot_masks=(None, None), version=0, lo=None, hi=None,
-               pose_px=(0.0, 0.0)):
+               pose_px=(0.0, 0.0), segs=None, epi_px=2.0, plane_pairs=None):
         """One tick. g1, g2: undistorted grey images. robot_masks: uint8 per view (nonzero =
         robot), or None. version: bump when camera poses change (floor mappings are cached).
         lo, hi: working volume, if it changed. pose_px: how far (px) each camera's projections
         may be off because its pose is uncertain; floor evidence is only trusted that far
         inside the floor, so uncertain poses leave more space unknown and clear less.
+        plane_pairs: (p1, p2, tag) matched points from the placement search, or None: the
+        floor mapping is fitted to those of them that lie on the predicted floor within the
+        pose uncertainty (parallax.floor_from_pairs); tag changes when they do.
         Returns the 3D points accepted this tick."""
         if lo is not None:
             self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
         self.cams = (c1, c2)
-        H12 = self._floor_h(c1, c2, g1, g2, (version, 0, 1))
-        H21 = self._floor_h(c2, c1, g2, g1, (version, 1, 0))
+        gate = 3 * float(np.hypot(*pose_px)) + 10
+        pp = None if plane_pairs is None else plane_pairs[:2]
+        tag = None if plane_pairs is None else plane_pairs[2]
+        self.plane_fit = {}
+        H12 = self._floor_h(c1, c2, g1, g2, (version, 0, 1, tag), pp, gate)
+        H21 = self._floor_h(c2, c1, g2, g1, (version, 1, 0, tag), None if pp is None else pp[::-1], gate)
         res1, over1, w21 = residual_map(g2, g1, H21)     # in view 1
         res2, over2, w12 = residual_map(g1, g2, H12)     # in view 2
         sig = noise_sigma(g1), noise_sigma(g2)
-        masks, floors = [], []
+        masks, floors, standing = [], [], []
         for res, over, rm, g, w, sg in ((res1, over1, robot_masks[0], g1, w21, sig),
                                          (res2, over2, robot_masks[1], g2, w12, sig[::-1])):
             not_floor = ((res > 0.3) & over).astype(np.uint8) * 255
             not_floor = cv2.morphologyEx(not_floor, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+            standing.append(not_floor > 0)
             search = cv2.dilate(not_floor, self.dil)
             # Floor is only evidence where both views have texture to compare (above 3x the
             # camera noise): a plain surface agrees with the floor model whatever it is.
@@ -183,14 +227,20 @@ class DynamicObstacles:
             # (Eroding by it instead wiped out everything on a real floor, where floor evidence
             # comes in small textured patches: 50k floor px -> 0 at 32 px, 6 Dec 2026.)
             sg_px = float(pose_px[len(floors)])
-            if sg_px > 0.5:
+            if self.plane_fit.get((0, 1) if not floors else (1, 0), 0) > 0:
+                sg_px = min(sg_px, 3.0)      # the mapping was fitted on matched floor points
+            if sg_px > max(floor.shape):                 # so uncertain that nothing is known
+                floor = np.zeros_like(floor)
+            elif sg_px > 0.5:
                 floor = cv2.GaussianBlur(floor.astype(np.float32), (0, 0), sg_px) > 0.5
             masks.append(search)
             floors.append(floor)
-        cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi)
+        cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi, epi_px=epi_px)
         keep = cf.floor_filter(cand, res1, res2)
+        if segs is None:
+            segs = (cf.segments(g1), cf.segments(g2))
         if keep.any():
-            e = cf.edge_filter(_pairs(cand, keep), c1, c2, cf.segments(g1), cf.segments(g2))
+            e = cf.edge_filter(_pairs(cand, keep), c1, c2, segs[0], segs[1])
             keep[np.nonzero(keep)[0][~e]] = False
         if keep.any():
             ncc = np.full(len(keep), -1.0)
@@ -199,8 +249,13 @@ class DynamicObstacles:
         X = cand["X"][keep]
         self.map.add(X, t)
         self.map.carve([c1, c2], floors)
-        self.last = dict(masks=masks, floors=floors, res=(res1, res2), accepted=X, n_candidates=len(keep),
-                         noise=sig, pose_px=tuple(pose_px))
+        self.last = dict(masks=masks, floors=floors, res=(res1, res2), not_floor=standing, accepted=X, n_candidates=len(keep),
+                         noise=sig, pose_px=tuple(pose_px),
+                         # for display: corners found in each view, the pairs accepted, segments
+                         corners=(cand["p1"], cand["p2"]),
+                         matched=(cand["p1"][cand["i"][keep]] if len(cand["i"]) else np.zeros((0, 2)),
+                                  cand["p2"][cand["j"][keep]] if len(cand["j"]) else np.zeros((0, 2))),
+                         segs=segs)
         return X
 
     def points(self, t):
@@ -220,6 +275,20 @@ class DynamicObstacles:
             return np.zeros((0, 3)), np.zeros(0)
         P, conf = zip(*out)
         return np.array(P), np.array(conf)
+
+    def points_prob(self, t, precision=0.84):
+        """Stable points with the chance each is a real obstacle: the measured precision of
+        accepted corners (84% in the filter-chain tests, narrative section 8) times how
+        recently the point was matched (1 now, 0 at max_age_s). For planning; points_conf
+        is the viewer's brightness."""
+        self.map.stable(t)
+        age = self.map.max_age_s
+        out = [(c[0] / c[1], precision * max(0.0, 1 - (t - c[2]) / age))
+               for c in self.map.cells.values() if c[1] >= self.map.min_hits]
+        if not out:
+            return np.zeros((0, 3)), np.zeros(0)
+        P, pr = zip(*out)
+        return np.array(P), np.array(pr)
 
     def space(self, cell=0.05, z_top=None, margin_px=3, t=None):
         """What is known about the working volume this tick, in cells of `cell` m.
@@ -255,10 +324,10 @@ class DynamicObstacles:
             h, w = fm.shape
             ok = (z > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
             free[ok] |= fm[v[ok], u[ok]]
-        from_cams = free.copy()
-        free |= self._robot_free_at(G, t, cell / 2)
-        robot_only = (free & ~from_cams).reshape(n).any(2) & ~from_cams.reshape(n).any(2)
-        free = free.reshape(n)
+        from_cams = free.reshape(n)
+        free = from_cams.copy()
+        self._robot_free_into(free, xs, ys, zs, t, cell / 2)
+        robot_only = free.any(2) & ~from_cams.any(2)
         unknown = ~free
         stack = np.cumprod(unknown, axis=2)                    # unknown cells standing on the floor
         unknown_h = stack.sum(2) * cell

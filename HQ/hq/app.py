@@ -10,6 +10,7 @@ appear, move and disappear, and every cell of the working volume is either known
 (a camera sees textured floor through it) or unknown. The viewer draws unknown space as
 fog, so the map says where information is missing as well as where things are.
 `--hull`: the older silhouette visual hull, which needs `hq background` pictures."""
+import json
 import os
 import time
 
@@ -24,6 +25,10 @@ from .edges import detect_segments, match_and_triangulate, side_colours
 from .hull import visual_hull
 from .markers import robot_detector, detect_robot, robot_pose
 from .server import SceneServer
+from . import cornerfilters as cf
+from .sparse3d import detect_corners
+from .view3d import View3D
+from . import planner
 
 
 def foreground_mask(img, bg, thresh=22, open_px=5, close_px=15, grow_px=3):
@@ -84,8 +89,8 @@ def box_solid(corners):
     return m3d.Manifold.hull_points(np.asarray(corners, float))
 
 
-def auto_region(cams, z_max=None, max_range=6.0):
-    """Bounding box of the floor area visible to every camera."""
+def auto_region(cams, z_max=None, max_range=6.0, union=False):
+    """Bounding box of the floor area visible to every camera (union=True: to any camera)."""
     import manifold3d as m3d
     region = None
     for cam in cams:
@@ -102,10 +107,304 @@ def auto_region(cams, z_max=None, max_range=6.0):
             p = C + s * r
             pts.append(p[:2])
         cs = m3d.CrossSection([np.array(pts)], m3d.FillRule.NonZero)
-        region = cs if region is None else region ^ cs
+        region = cs if region is None else (region + cs if union else region ^ cs)
     (x0, y0), (x1, y1) = region.bounds()[:2], region.bounds()[2:]
     z_top = z_max if z_max is not None else min(c.centre[2] for c in cams) * 0.9
     return np.array([x0, y0, 0.01]), np.array([x1, y1, z_top])
+
+
+def floor_photo(cams, imgs, lo, hi, sigmas, px=400):
+    """The cameras' pictures projected onto the floor (z = 0), seen from above: an RGBA
+    image covering the region, row 0 at y = hi. Where both cameras see, they are averaged.
+    The floor is drawn true; anything standing up is smeared away from the camera that sees
+    it (so two cameras disagree there). Each picture is blurred by its camera's pose
+    uncertainty on the floor, like the rest of the map. sigmas: (m, rad) or None per camera."""
+    res = max(hi[0] - lo[0], hi[1] - lo[1]) / px
+    W, H = int(np.ceil((hi[0] - lo[0]) / res)), int(np.ceil((hi[1] - lo[1]) / res))
+    G = np.array([[res, 0, lo[0] + res / 2], [0, -res, hi[1] - res / 2], [0, 0, 1.0]])
+    acc, n = np.zeros((H, W, 3)), np.zeros((H, W))
+    for c, img, sg in zip(cams, imgs, sigmas):
+        Hm = c.K @ np.c_[c.R[:, 0], c.R[:, 1], c.t] @ G           # floor pixel -> image pixel
+        warp = cv2.warpPerspective(img, Hm, (W, H), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
+        ok = cv2.warpPerspective(np.full(img.shape[:2], 255, np.uint8), Hm, (W, H),
+                                 flags=cv2.WARP_INVERSE_MAP | cv2.INTER_NEAREST) > 0
+        u, v = np.meshgrid(np.arange(W), np.arange(H))
+        X = np.stack([lo[0] + (u + 0.5) * res, hi[1] - (v + 0.5) * res, np.zeros_like(u, float)], -1)
+        depth = X @ c.R[2] + c.t[2]
+        ok &= depth > 0.05                                        # in front of the camera
+        if sg is not None:
+            d = float(np.median(depth[ok])) if ok.any() else 2.0
+            s_px = (sg[0] + d * sg[1]) / res
+            if s_px > 0.5:
+                warp = cv2.GaussianBlur(warp, (0, 0), min(s_px, 40))
+        acc[ok] += warp[ok]
+        n[ok] += 1
+    out = np.zeros((H, W, 4), np.uint8)
+    seen = n > 0
+    out[seen, :3] = (acc[seen] / n[seen, None]).astype(np.uint8)
+    out[seen, 3] = 235
+    return out
+
+
+_windows = set()
+MAP_WIN = "map from above (click: go there, right-click: stop, q: quit)"
+
+
+def topdown_map(fp, lo, hi, space, points, robot, cfg, drive, px=400):
+    """The map seen from above, over the floor photo: unseen floor dark, unknown space
+    misted, obstacle corners yellow with their uncertainty as a ring, the robot, the goal
+    and the planned path. Same pixel grid as floor_photo (row 0 at y = hi). Returns the
+    image and a pixel -> world function for clicks."""
+    res = max(hi[0] - lo[0], hi[1] - lo[1]) / px
+    W, H = int(np.ceil((hi[0] - lo[0]) / res)), int(np.ceil((hi[1] - lo[1]) / res))
+    if fp is not None:
+        a = fp[..., 3:4] / 255.0
+        img = (fp[..., :3] * a + 30 * (1 - a)).astype(np.float32)
+    else:
+        img = np.full((H, W, 3), 30, np.float32)
+    S = 2                                          # draw at 2x for smooth lines
+    to_px = lambda x, y: (int(round((x - lo[0]) / res * S)), int(round((hi[1] - y) / res * S)))
+    if space is not None:                          # fog per map cell
+        nx, ny, cell, slo = space["nx"], space["ny"], space["cell"], space["lo"]
+        h = np.asarray(space["h"]).reshape(nx, ny)
+        unseen = np.asarray(space["unseen"], bool).reshape(nx, ny)
+        fog = np.zeros((H, W), np.float32)
+        xs = lo[0] + (np.arange(W) + 0.5) * res
+        ys = hi[1] - (np.arange(H) + 0.5) * res
+        ii = np.clip(((xs - slo[0]) // cell).astype(int), 0, nx - 1)
+        jj = np.clip(((ys - slo[1]) // cell).astype(int), 0, ny - 1)
+        inside = (((xs - slo[0]) >= 0) & ((xs - slo[0]) < nx * cell))[None, :] &                  (((ys - slo[1]) >= 0) & ((ys - slo[1]) < ny * cell))[:, None]
+        U, Hh = unseen[ii[None, :], jj[:, None]], h[ii[None, :], jj[:, None]]
+        fog = np.where(U, 0.6, np.where(Hh > 0, 0.35, 0.0)) * inside
+        mist = np.where(U, 25.0, 190.0)[..., None]   # unseen: dark; unknown: pale mist
+        img = img * (1 - fog[..., None]) + mist * fog[..., None]
+    img = cv2.resize(img.clip(0, 255).astype(np.uint8), (W * S, H * S), interpolation=cv2.INTER_LINEAR)
+    for x, y, z, conf, sig in points or []:        # corners: dot + uncertainty ring
+        c = to_px(x, y)
+        col = (0, int(140 + 115 * conf), 255)
+        cv2.circle(img, c, max(2, int(sig / res * S)), (0, 180, 255), 1, cv2.LINE_AA)
+        cv2.circle(img, c, 3, col, -1, cv2.LINE_AA)
+    if drive and drive.get("path"):
+        pts = np.array([to_px(x, y) for x, y in drive["path"]], np.int32)
+        cv2.polylines(img, [pts], False, (216, 79, 255), 2, cv2.LINE_AA)
+    if drive and drive.get("goal"):
+        cv2.circle(img, to_px(*drive["goal"]), 10, (216, 79, 255), 2, cv2.LINE_AA)
+    if robot is not None:
+        L, Wd = (v / 1000 for v in cfg["robot"]["body_mm"][:2])
+        (x, y), yaw = robot["pos"][:2], robot["yaw"]
+        cx, sy = np.cos(yaw), np.sin(yaw)
+        box = [(x + cx * a - sy * b, y + sy * a + cx * b) for a, b in
+               ((L / 2, Wd / 2), (-L / 2, Wd / 2), (-L / 2, -Wd / 2), (L / 2, -Wd / 2))]
+        cv2.polylines(img, [np.array([to_px(*p) for p in box], np.int32)], True, (159, 211, 56), 2, cv2.LINE_AA)
+        cv2.arrowedLine(img, to_px(x, y), to_px(x + 0.2 * cx, y + 0.2 * sy), (159, 211, 56), 2, cv2.LINE_AA)
+    if drive:
+        drive = dict(drive, status=drive["status"].replace("°", " deg"))   # Hershey fonts are ASCII
+        _text(img, drive["status"][:90], img.shape[0] - 10, 0.5, x=8)
+    to_world = lambda u, v: (lo[0] + u / S * res, hi[1] - v / S * res)
+    return img, to_world
+
+
+_clicks, _clicks_set, _clicks_world = [], set(), [None]
+_view3d = [None]
+
+
+def _text(img, text, y, scale=0.55, col=(255, 255, 255), x=6):
+    # outline as thin text nudged around (a thick stroke also spaces the letters wider)
+    for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1), (0, 2), (2, 0)):
+        cv2.putText(img, text, (x + dx, y + dy), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 1, cv2.LINE_AA)
+    cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, col, 1, cv2.LINE_AA)
+
+
+def numbered_matches(cams, imgs, lsd, lc, dyn, pair, lo, hi):
+    """Per camera, the numbered matches to draw (overlay.number): edge pairs between the
+    first two placed cameras, the obstacle map's matched corners (dyn.last, cameras `pair`),
+    and the corners the cameras agreed on to place themselves (lc.scene)."""
+    from . import overlay
+    placed = [k for k in range(len(cams)) if lc.registered[k]]
+    i, j = (placed + [0, 1])[:2] if len(placed) < 2 else placed[:2]
+    edges = []
+    if len(placed) >= 2 and lo is not None and not (lc.scene or {}).get("consensus"):
+        edges = overlay.match_edges(cams[i], cams[j], imgs[i], imgs[j], lsd[i], lsd[j], lo, hi)
+    corners = None
+    if dyn is not None and len(pair) == 2 and getattr(dyn, "last", None):
+        m = dyn.last["matched"]
+        corners = (m[0], m[1]) if tuple(pair) == (i, j) else None
+    cons = None if lc.scene is None else lc.scene.get("consensus")
+    if getattr(lc, "numberer", None) is None:
+        lc.numberer = overlay.Numberer()
+    return overlay.number(len(cams), i, j, edges, corners, cons, numberer=lc.numberer)
+
+
+def camera_view(im, cam, lc, k, marker, segs, pts2d, matched, points, meshes, robot, cfg, lo, hi, scale=0.75,
+                floor=None, not_floor=None, robot_mask=None, numbered=(), others=None):
+    """One camera's picture with what HQ found in it: line segments (green), corner points
+    (cyan), corners matched with the other camera this tick (yellow), the robot marker; and,
+    if the camera is placed, the 3D map projected back into it: map corners with their
+    uncertainty (orange rings), obstacle hulls (blue), the robot's box, the mapped floor
+    area. Where the projected map sits off the picture, the camera's placement is off."""
+    v = cv2.resize(im, (int(im.shape[1] * scale), int(im.shape[0] * scale)), interpolation=cv2.INTER_AREA)
+    S = lambda p: tuple(np.int32(np.asarray(p) * scale))
+    for p in pts2d:
+        cv2.circle(v, S(p), 2, (255, 220, 0), -1)
+    for p in matched:
+        cv2.circle(v, S(p), 4, (0, 230, 255), -1, cv2.LINE_AA)
+    if marker is not None:
+        cv2.polylines(v, [np.int32(np.asarray(marker) * scale)], True, (80, 220, 120), 2, cv2.LINE_AA)
+    # scene evidence used for placing the cameras: the sheet's corners (magenta), the edges
+    # taken as vertical (red), corners both cameras agree on (white rings)
+    sc = lc.scene
+    if sc is not None:
+        sh = sc["sheet"][k]
+        if sh is not None:
+            px = sh["px_alt"] if lc.sheet_flip[k] else sh["px"]
+            for p in px:
+                cv2.circle(v, S(p), 2, (255, 0, 255), -1, cv2.LINE_AA)
+            cv2.circle(v, S(px[0]), 5, (255, 0, 255), 1, cv2.LINE_AA)       # the sheet's first corner
+    # every line segment (grey), and numbers on what HQ matched between the cameras: the same
+    # number in both pictures = what HQ takes to be the same edge or corner (overlay.py)
+    from . import overlay
+    summary = None
+    for (a, b), r in ((sc or {}).get("consensus") or {}).items():
+        if r is not None and k in (a, b):
+            npts = len(r["kept"][0])
+            summary = (f"consensus: best placement explains {npts} points + {r['n_fixed_kept']} sheet corners, "
+                       f"{len(r.get('edges') or ())} edges between points, {r['n_vps']} vanishing pts; "
+                       f"runner-up {r['rival']}"
+                       + ("  AMBIGUOUS: not used" if r["ambiguous"] else f"; moves {r['moved_deg']:.1f} deg"))
+    # grey lines from the median of recent frames when there is one: on single frames noise
+    # and JPEG make faint edges come and go and endpoints wander (a moving robot is absent
+    # from the median, so its own edges show only once it has stood still a while)
+    ms = None if sc is None else (sc.get("med_segs") or [None] * (k + 1))[k]
+    overlay.draw(v, segs if ms is None else ms, numbered, scale=scale, summary=summary)
+    if lc.registered[k] and lo is not None:
+        def seg3(a, b, col, w=1):
+            uv, z = cam.project(np.array([a, b], float))
+            if (z > 0.05).all():
+                cv2.line(v, S(uv[0]), S(uv[1]), col, w, cv2.LINE_AA)
+        x0, y0, x1, y1 = lo[0], lo[1], hi[0], hi[1]
+        for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+            seg3((*a, 0), (*b, 0), (150, 150, 150))
+        for vv, f in meshes or ():
+            vv = np.asarray(vv)
+            for tri in f:
+                for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
+                    seg3(vv[a], vv[b], (255, 140, 79))
+        if robot is not None:
+            L, W, Hh = (x / 1000 for x in cfg["robot"]["body_mm"])
+            (x, y), yaw = robot["pos"][:2], robot["yaw"]
+            c_, s_ = np.cos(yaw), np.sin(yaw)
+            base = [(x + c_ * a - s_ * b, y + s_ * a + c_ * b) for a, b in
+                    ((L / 2, W / 2), (-L / 2, W / 2), (-L / 2, -W / 2), (L / 2, -W / 2))]
+            for q in range(4):
+                a, b = base[q], base[(q + 1) % 4]
+                seg3((*a, 0), (*b, 0), (159, 211, 56))
+                seg3((*a, Hh), (*b, Hh), (159, 211, 56))
+                seg3((*a, 0), (*a, Hh), (159, 211, 56))
+        if points:
+            P = np.asarray(points, float)
+            uv, z = cam.project(P[:, :3])
+            for (u, z_), sig in zip(zip(uv, z), P[:, 4]):
+                if z_ > 0.05:
+                    cv2.circle(v, S(u), max(3, int(sig * cam.K[0, 0] / z_ * scale)), (0, 140, 255), 1, cv2.LINE_AA)
+    # status
+    if lc.registered[k]:
+        sg = lc.pose_sigma(k)
+        place = "placed" + ("" if sg is None or (sg[0] == 0 and sg[1] == 0) else
+                            f" +-{100 * sg[0]:.0f} cm +-{np.degrees(sg[1]):.1f} deg")
+        col = (140, 255, 140)
+    elif not any(lc.registered):
+        place, col = "not placed: waiting for the robot", (120, 200, 255)
+    else:
+        shared = sum(1 for st in lc.stops if st["x"] is not None and st["obs"][k] is not None)
+        why = getattr(lc, "why_not", {}).get(k)
+        if why:
+            place = f"not placed: {why}"
+        elif shared < 3:
+            place = (f"not placed: robot seen still at {shared} of 3 spots - move it, "
+                     f"or let a placed camera see the sheet too")
+        elif why:
+            place = f"not placed: {shared} sightings, but {why} - needs more spread-out spots"
+        else:
+            place = f"not placed yet ({shared} sightings)"
+        col = (120, 200, 255)
+    _text(v, f"{cam.name}  {place}", 20, col=col)
+    _text(v, f"robot {'seen' if marker is not None else 'not seen'}   {len(segs)} segments   "
+             f"{len(pts2d)} corners   {len(matched)} matched", 42)
+    if sc is not None:
+        sh = sc["sheet"][k]
+        nv = 0 if sc["vert"][k] is None else len(sc["vert"][k][0])
+        npair = sum(int(ok.sum()) for (i, j, *_), ok in zip(sc["pairs"], sc["pair_ok"]) if k in (i, j))
+        _text(v, f"placing from: sheet {'-' if sh is None else str(sh['n_squares']) + ' squares'}   "
+                 f"{nv} vertical edges   {npair} agreed corners", 64, col=(230, 160, 255))
+    if others and lc.registered[k]:
+        v, _ = overlay.extend_with_other(v, scale, cam, others)
+    return v
+
+
+def plane_pairs(lc, i, j):
+    """Matched point pairs (camera i, camera j) from the latest placement search between
+    cameras i and j, for fitting the floor mapping (DynamicObstacles.update), or None."""
+    cons = (lc.scene or {}).get("consensus") or {}
+    r, flip = cons.get((i, j)), False
+    if r is None and cons.get((j, i)) is not None:
+        r, flip = cons[(j, i)], True
+    if r is None or r["ambiguous"]:
+        return None
+    p1 = np.r_[r["kept"][0], r["sheet_kept"][0]]
+    p2 = np.r_[r["kept"][1], r["sheet_kept"][1]]
+    if flip:
+        p1, p2 = p2, p1
+    return p1, p2, (id(r), len(p1))
+
+
+def agreed_pair(lc, cams, i, j):
+    """Cameras i and j as the latest placement search between them agrees: camera j moved to
+    the winner's relative pose to camera i (consensus.py; about 0.5 deg between passes,
+    where each camera's own placement may still be several degrees unsure). Corners are
+    matched through this pair, so the epipolar test is as tight as the relative pose is.
+    Falls back to the cameras as placed."""
+    cons = (lc.scene or {}).get("consensus") or {}
+    r = cons.get((i, j))
+    if r is None or r["ambiguous"]:
+        return cams[i], cams[j]
+    from .consensus import _cam2
+    return cams[i], _cam2(cams[i], cams[j], r["R"], r["t"])
+
+
+def scene_edges(lc):
+    """3D edges between matched points from the latest placement search (consensus.py), for
+    the 3D map: list of (A, B). Ends one camera can't see are extrapolated along the edge."""
+    out = []
+    for r in ((lc.scene or {}).get("consensus") or {}).values():
+        if r is not None and not r["ambiguous"]:
+            out += [(np.asarray(e["A"], float), np.asarray(e["B"], float)) for e in r.get("edges") or ()]
+    return out
+
+
+def other_views(cams, imgs, lc, k):
+    """For camera k's picture: the other placed cameras, their images, and how far (px, in
+    camera k's picture) the two placements' uncertainty can move a floor point 2 m away."""
+    if not lc.registered[k]:
+        return None
+    out = []
+    for j, (c, im) in enumerate(zip(cams, imgs)):
+        if j == k or not lc.registered[j]:
+            continue
+        s = 0.0
+        for q in (k, j):
+            sg = lc.pose_sigma(q)
+            if sg is not None:
+                s += (cams[k].K[0, 0] * (sg[1] + sg[0] / 2.0)) ** 2
+        out.append((c, im, float(np.sqrt(s))))
+    return out or None
+
+
+def _show(name, img):
+    if name not in _windows:                 # resizable, opened once
+        cv2.namedWindow(name, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(name, img.shape[1], img.shape[0])
+        _windows.add(name)
+    cv2.imshow(name, img)
 
 
 def _cam_info(cams):
@@ -113,15 +412,34 @@ def _cam_info(cams):
                  size=list(c.size)) for c in cams]
 
 
-def run(cfg, debug=False, fixed=False, record=False, hull=False):
+def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, speed=1.0, start_s=0.0,
+        poses=None, windows=True):
     cams = load_cameras(cfg, need_pose=fixed)       # intrinsics only, unless using saved poses
     names = [c.name for c in cams]
     lc = LiveCal(cfg, cams)
+    if poses:                   # replay with camera poses HQ found itself in another run
+        P = json.load(open(poses))
+        for c in cams:
+            c.R, c.t = np.array(P[c.name]["R"]), np.array(P[c.name]["t"])
+        lc.fix()
+        lc.fixed_sigma = {k: tuple(P[c.name]["sigma"]) for k, c in enumerate(cams)}
+        print(f"camera poses from {poses}: " + ", ".join(
+            f"{c.name} ±{100 * P[c.name]['sigma'][0]:.0f} cm ±{np.degrees(P[c.name]['sigma'][1]):.1f}°" for c in cams))
     if fixed:
         lc.fix()
         print("using the camera poses saved by `hq extrinsics` (cameras must not have moved since)")
+    if not getattr(lc, "fixed", False):
+        # what else the cameras can agree on besides the robot: the floor sheet, vertical
+        # edges, matched corners (scene.py); worked out in the background on median frames
+        from .scene import SceneEvidence
+        lc.scene_src = SceneEvidence(cfg, cams)
     # snapshots at the loop rate instead of full-rate streams: keeps the cameras cool
-    streams = open_streams(cfg, snapshot_hz=cfg.get("snapshot_hz"))
+    if replay:                  # a recorded run instead of the cameras (hq/replay.py)
+        from .replay import open_replay
+        streams, replay_tof = open_replay(cfg, replay, cams, speed, start_s)
+        record = False
+    else:
+        streams = open_streams(cfg, snapshot_hz=cfg.get("snapshot_hz"))
     bgs = []
     for n in (names if hull else []):
         p = os.path.join(cfg["calib_dir"], f"{n}_background.png")
@@ -136,7 +454,10 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False):
     det = robot_detector(cfg)
     tcfg = cfg.get("tof", {})
     tof_rx = free = None
-    if tcfg.get("enabled"):
+    if replay:
+        from .tof import FreeSpace
+        tof_rx, free = replay_tof, FreeSpace(cfg)
+    elif tcfg.get("enabled"):
         from .tof import ToFReceiver, FreeSpace
         log_dir = os.path.join(cfg["root"], tcfg.get("log_dir", "logs"))
         tof_rx = ToFReceiver(tcfg.get("udp_port", 5005), log_dir).start()
@@ -146,9 +467,20 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False):
     server.set_static(cameras=[], region=None, static_version=0,
                       robot_body_m=[v / 1000 for v in cfg["robot"]["body_mm"]])
     print(f"viewer: http://localhost:{server.port}")
-    print("Cameras register themselves from the robot marker: just drive the robot where both cameras "
-          "can see it; no stops needed. The map starts blurry and sharpens as the camera poses do. "
-          "Where the robot is first seen is the map origin.")
+    auto = None
+    tof_hits = []                   # (t, xyz, sigma m) of recent time-of-flight hits, for the planner
+    if cfg["robot"].get("host") and not hull and not replay:
+        from .autodrive import AutoDrive
+        from .robotlink import RobotLink
+        auto = AutoDrive(RobotLink.from_config(cfg), clearance_mm=tcfg.get("drive_clearance_mm", 300))
+    L_, W_ = (v / 1000 for v in cfg["robot"]["body_mm"][:2])
+    r_robot = 0.5 * float(np.hypot(L_, W_))         # anything closer to its centre could touch it
+    print("No calibration: the cameras place themselves from the robot marker whenever they see it, "
+          "and the map starts at once, blurry where it is unsure. Click on the floor in the viewer "
+          "to send the robot there (right-click to stop); it plans around what the map holds and "
+          "re-plans as the map and its time-of-flight sensor learn more. "
+          "Where the robot is first seen is the map origin." + ("" if auto else
+          "  (No robot.host in config: planning off.)"))
     seen_version = seen_epoch = -1
     settled = []
     rec = None
@@ -170,19 +502,40 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False):
 
 
 def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx, free, server,
-          seen_version, seen_epoch, settled, rec, period, **_):
+          seen_version, seen_epoch, settled, rec, period, auto=None, r_robot=0.15, windows=True, tof_hits=None, **_):
     if rec is not None:
         from .record import debug_overlay
+    finished = False
+    tof_hits = [] if tof_hits is None else tof_hits
     while True:
         t0 = time.time()
+        if all(getattr(s, "done", lambda: False)() for s in streams):
+            if not finished:
+                finished = True
+                print("replay finished: the last map stays in the viewer (Ctrl+C to quit)")
+            time.sleep(0.5)
+            continue
         frames, stamps = zip(*(s.latest() for s in streams))
+        if any(f is None for f in frames):
+            time.sleep(0.1)
+            continue
         skew = max(stamps) - min(stamps)
         imgs = [c.undistort(f) for c, f in zip(cams, frames)]
         grays = [cv2.cvtColor(i, cv2.COLOR_BGR2GRAY) for i in imgs]
 
         # --- robot, and live camera registration ---
         corners = [detect_robot(det, cfg, g) for g in grays]
-        lc.update(corners, stamps)
+        lsd = [cf.segments(g) for g in grays]          # line segments per view (map + display)
+        lc.update(corners, stamps, driven=auto is not None and auto.driven_between(min(stamps), max(stamps)))
+        ev = getattr(lc, "scene_src", None)
+        if ev is not None:
+            for k in lc.moved:                         # a camera moved: its old frames are stale
+                ev.reset(k)
+            lc.moved = []
+            ev.add(grays, time.time(), lc)
+            if ev.result is not None and ev.version != getattr(ev, "taken", -1):
+                ev.taken = ev.version
+                lc.scene_update(ev.result, ev.result["gen"])
         if lc.epoch != seen_epoch:                     # the map restarted in a new frame
             seen_epoch = lc.epoch
             if free is not None:
@@ -192,24 +545,36 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 dyn.reset()
         if lc.version != seen_version:                 # camera poses changed: refresh geometry
             seen_version = lc.version
-            settled = lc.settled()
-            if len(settled) >= 2:
-                lo, hi = (np.array(rg["min"]), np.array(rg["max"])) if rg else auto_region(settled)
+            # No waiting for the fit to settle: any camera with a pose and an uncertainty is
+            # used at once, and the map blurs by that uncertainty.
+            settled = lc.usable()
             reg = lc.registered_cams()
             if reg:
+                if rg:
+                    lo, hi = np.array(rg["min"]), np.array(rg["max"])
+                else:
+                    # Floor ANY placed camera sees, not just the overlap: the overlap hangs on
+                    # the newest camera's first, rough pose (it can miss the robot entirely),
+                    # while each camera's own view always holds the robot it was placed from.
+                    # Where only one camera looks, the map simply stays fog.
+                    lo, hi = auto_region(reg, max_range=3.0, union=True)
+                if dyn is not None:
+                    dyn.set_region(lo, hi)
                 server.set_static(cameras=_cam_info(reg), static_version=lc.version,
-                                  region=[lo.tolist(), hi.tolist()] if lo is not None else
-                                  [[-1.0, -1.0, 0.0], [1.0, 1.0, 1.0]])
+                                  region=[lo.tolist(), hi.tolist()])
         rp = lc.pose(corners)
         robot = None if rp is None else dict(pos=rp[0].tolist(), yaw=rp[1], views=rp[2])
 
         # --- time-of-flight: pair readings taken around these frames with this pose ---
         tof = None
+        tof_ahead = None               # mm, the latest valid reading if under half a second old
         if tof_rx is not None:
             t_recv, last = tof_rx.latest()
             tof = dict(age_s=round(time.time() - t_recv, 2) if last else None,
                        d_mm=last.get("d") if last else None, status=last.get("st") if last else None,
                        cones=len(free.cones), count=tof_rx.count)
+            if last and last.get("st") == 0 and time.time() - t_recv < 0.5:
+                tof_ahead = int(last["d"])
             near = tof_rx.near(float(np.mean(stamps)), tcfg.get("pair_window_s", 0.1))
             if robot is not None and near:
                 free.add(cfg, robot, float(np.median([r["d"] for r in near])))
@@ -229,27 +594,29 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 if np.all(z > 0):
                     cv2.fillConvexPoly(rp, cv2.convexHull(uv.astype(np.int32)), 255)
 
-        # --- 3D: only from cameras whose live registration has settled ---
+        # --- goals clicked in the viewer (applied here, on the loop's thread) ---
+        for g in server.take_posts("/goal") + [_clicks.pop(0) for _ in list(_clicks)]:
+            if auto is not None:
+                auto.set_goal(None if g.get("clear") else (g["x"], g["y"]))
+
+        # --- 3D map: from the first moment there is anything, at whatever uncertainty ---
         idx = [k for k, c in enumerate(cams) if c in settled]
-        meshes, lines, segs, points, space = [], [], [[] for _ in cams], [], None
+        meshes, lines, segs, points, space, plan = [], [], [[] for _ in cams], [], None, None
         masks = [np.zeros(g.shape, np.uint8) for g in grays]
-        if len(idx) >= 2 and dyn is not None:
-            i, j = idx[:2]
+        if dyn is not None and lo is not None:
             now = time.time()
-            # pose uncertainty -> pixels (how far a projection may be off) and metres (per point)
-            sg = [lc.pose_sigma(k) for k in (i, j)]
-            mid = np.r_[(lo[:2] + hi[:2]) / 2, 0.0]
-            pose_px = [cams[k].K[0, 0] * (a + p / max(np.linalg.norm(cams[k].centre - mid), 0.3))
-                       for k, (p, a) in zip((i, j), sg)]
-            dyn.update(cams[i], cams[j], grays[i], grays[j], now, robot_masks=(robot_px[i], robot_px[j]),
-                       version=lc.version, lo=lo, hi=hi, pose_px=pose_px)
-            masks[i], masks[j] = dyn.last["masks"]
-            P, conf = dyn.points_conf(now)
-            psig = np.zeros(len(P))
-            for k, (p, a) in zip((i, j), sg):
-                psig = np.maximum(psig, p + np.linalg.norm(P - cams[k].centre, axis=1) * a) if len(P) else psig
-            points = [[*np.round(q, 4).tolist(), round(float(c_), 2), round(float(e), 3)]
-                      for q, c_, e in zip(P, conf, psig)]
+            sg = []
+            if len(idx) >= 2:            # corners and floor need two cameras with poses
+                i, j = idx[:2]
+                # pose uncertainty -> pixels (how far a projection may be off) and metres (per point)
+                sg = [lc.pose_sigma(k) for k in (i, j)]
+                mid = np.r_[(lo[:2] + hi[:2]) / 2, 0.0]
+                pose_px = [cams[k].K[0, 0] * (a + p / max(np.linalg.norm(cams[k].centre - mid), 0.3))
+                           for k, (p, a) in zip((i, j), sg)]
+                dyn.update(*agreed_pair(lc, cams, i, j), grays[i], grays[j], now, robot_masks=(robot_px[i], robot_px[j]),
+                           version=lc.version, lo=lo, hi=hi, pose_px=pose_px, segs=(lsd[i], lsd[j]),
+                           plane_pairs=plane_pairs(lc, i, j))
+                masks[i], masks[j] = dyn.last["masks"]
             # the robot proves space empty too: its own body, and its time-of-flight beam.
             # Shrunk by the robot's position noise RELATIVE to the map: the cameras' absolute
             # pose error moves the robot and every map point together (all are computed from
@@ -258,23 +625,47 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
             # and cone (6 Dec 2026).
             if robot is not None:
                 rpos = np.array([*robot["pos"][:2], lc.h])
-                rsig = max(0.5 * np.linalg.norm(rpos - cams[k].centre) / cams[k].K[0, 0] for k in (i, j))
+                rsig = max(0.5 * np.linalg.norm(rpos - c.centre) / c.K[0, 0] for c in lc.registered_cams())
                 dyn.add_robot_box(now, robot["pos"], robot["yaw"],
                                   [v / 1000 for v in cfg["robot"]["body_mm"]], rsig)
                 if tof_rx is not None and near:
                     from .tof import sensor_ray
-                    d = float(np.median([r["d"] for r in near])) / 1000 - tcfg["margin_mm"] / 1000
+                    d_full = float(np.median([r["d"] for r in near])) / 1000
                     o, u = sensor_ray(cfg, robot["pos"], robot["yaw"])
-                    dyn.add_tof_cone(now, o, u, d, np.radians(tcfg["model_half_angle_deg"]), rsig)
+                    dyn.add_tof_cone(now, o, u, d_full - tcfg["margin_mm"] / 1000,
+                                     np.radians(tcfg["model_half_angle_deg"]), rsig)
+                    dyn.add_tof_hit(now, o + d_full * u)     # and something where it ended
+                    if d_full < 1.5:                          # for the planner: certain, at once
+                        tof_hits.append((now, o + d_full * u, rsig))
+            P, conf = dyn.points_conf(now)
+            psig = np.zeros(len(P))
+            for k, (p, a) in zip(idx[:2], sg):
+                psig = np.maximum(psig, p + np.linalg.norm(P - cams[k].centre, axis=1) * a) if len(P) else psig
+            points = [[*np.round(q, 4).tolist(), round(float(c_), 2), round(float(e), 3)]
+                      for q, c_, e in zip(P, conf, psig)]
             meshes = dyn.obstacles(now)
             sp = dyn.space(z_top=min(hi[2], 1.0), t=now)
+            # --- plan to the clicked goal on this map, and drive one step along it ---
+            if auto is not None and auto.goal is not None and robot is not None:
+                Pp, prob = dyn.points_prob(now)      # same points; chance each is real
+                ps = psig if len(Pp) == len(P) else np.zeros(len(Pp))
+                # what the time-of-flight sensor hit in the last minute: measured from the robot
+                # itself, so near-certain and placed relative to the robot, unlike camera points
+                tof_hits[:] = [h for h in tof_hits if now - h[0] < 60]
+                if tof_hits:
+                    Pp = np.r_[Pp.reshape(-1, 3), [h[1] for h in tof_hits]]
+                    prob = np.r_[prob, [0.95] * len(tof_hits)]
+                    ps = np.r_[ps, [h[2] for h in tof_hits]]
+                plan = planner.plan(sp, Pp, prob, ps, robot["pos"], auto.goal, r_robot)
+            if auto is not None:
+                auto.step(robot, min(stamps), plan, sp["cell"], tof_mm=tof_ahead)
             space = dict(lo=sp["lo"], cell=sp["cell"], nx=sp["nx"], ny=sp["ny"],
                          h=np.round(sp["unknown_h"], 3).ravel().tolist(),
                          unseen=sp["unseen"].astype(int).ravel().tolist(),
                          free=round(sp["free_frac"], 3), unknown=round(sp["unknown_frac"], 3),
                          unseen_frac=round(sp["unseen_frac"], 3),
                          robot_only=round(sp["robot_only_frac"], 3), robot_marks=sp["robot_marks"])
-        elif len(idx) >= 2:
+        elif dyn is None and len(idx) >= 2:
             # older silhouette hull (--hull): pixels differing from the background pictures.
             # Robot pixels say nothing about what's behind it, so they must NOT carve: mark
             # them foreground, then subtract the robot's own box from the hull.
@@ -291,11 +682,53 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
             lines = match_and_triangulate(cams[i], segs[i], cams[j], segs[j], lo, hi,
                                           side_colours(imgs[i], segs[i]), side_colours(imgs[j], segs[j]))
 
+        # --- each camera's picture: what it detected, and the 3D map projected back in ---
+        map_ran = dyn is not None and lo is not None and len(idx) >= 2
+        numbered = numbered_matches(cams, imgs, lsd, lc, dyn if map_ran else None, idx[:2] if map_ran else (),
+                                    lo, hi)
+        views = []
+        for k, (c, im) in enumerate(zip(cams, imgs)):
+            if map_ran and k in idx[:2]:
+                w = idx[:2].index(k)
+                pts2d, matched = dyn.last["corners"][w], dyn.last["matched"][w]
+            else:                                      # map not running: the raw detections
+                pts2d = detect_corners(grays[k], np.full(grays[k].shape, 255, np.uint8), 400, 0.01, 6)
+                matched = np.zeros((0, 2))
+            fl = nf = None
+            if map_ran and k in idx[:2] and "not_floor" in dyn.last:
+                fl, nf = dyn.last["floors"][w], dyn.last["not_floor"][w]
+            small = camera_view(im, c, lc, k, corners[k], lsd[k], pts2d, matched,
+                                points if lc.registered[k] else None,
+                                meshes if lc.registered[k] else (), robot, cfg, lo, hi,
+                                floor=fl, not_floor=nf, robot_mask=robot_px[k], numbered=numbered[k],
+                                others=other_views(cams, imgs, lc, k))
+            views.append(small)
+            ok_, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            if ok_:
+                server.set_image(f"{c.name}.jpg", jpg.tobytes())
+
+        # --- what the placed cameras see, laid on the floor (needs only one camera) ---
+        floor_img = fp = None
+        reg_k = [k for k, ok in enumerate(lc.registered) if ok]
+        if reg_k and lo is not None:
+            fp = floor_photo([cams[k] for k in reg_k], [imgs[k] for k in reg_k], lo, hi,
+                             [lc.pose_sigma(k) for k in reg_k])
+            ok_, png = cv2.imencode(".png", fp)
+            if ok_:
+                server.set_image("floor.png", png.tobytes())
+                floor_img = dict(url=f"/img/floor.png?v={int(time.time() * 10)}",
+                                 lo=[float(lo[0]), float(lo[1])], hi=[float(hi[0]), float(hi[1])])
+
         dt = time.time() - t0
         scene = dict(
+            floor_img=floor_img, cam_imgs=[c.name for c in cams],
             t=time.time(), robot=robot, tof=tof, livecal={**lc.status(), "settled": len(idx)},
+            drive=None if auto is None else dict(
+                status=auto.status, goal=None if auto.goal is None else np.round(auto.goal, 3).tolist(),
+                path=None if plan is None or plan.get("path") is None else np.round(plan["path"], 3).tolist(),
+                plan=None if plan is None else plan["status"]),
             meshes=[dict(v=np.round(v, 4).tolist(), f=f.tolist()) for v, f in meshes],
-            lines=[[np.round(a, 4).tolist(), np.round(b, 4).tolist()] for a, b in lines],
+            lines=[[np.round(a, 4).tolist(), np.round(b, 4).tolist()] for a, b in lines + scene_edges(lc)],
             points=points, space=space,
             stats=dict(proc_ms=round(dt * 1000), frame_skew_ms=round(skew * 1000),
                        fps={s.name: round(s.fps, 1) for s in streams},
@@ -313,6 +746,34 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
         if debug:
             for c, vis in zip(cams, dbg):
                 cv2.imshow(c.name, vis)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+        elif windows:              # live camera pictures, and the floor as the cameras see it
+            for c, v in zip(cams, views):
+                _show(c.name, v)
+            if lo is not None:
+                top, to_world = topdown_map(fp, lo, hi, space, points, robot, cfg, scene.get("drive"))
+                _show(MAP_WIN, top)
+                if MAP_WIN not in _clicks_set:      # clicks on the map send goals, like the viewer
+                    def on_mouse(ev, u, v, flags, _):
+                        if ev == cv2.EVENT_LBUTTONUP:
+                            _clicks.append(dict(zip("xy", _clicks_world[0](u, v))))
+                        elif ev == cv2.EVENT_RBUTTONUP:
+                            _clicks.append(dict(clear=True))
+                    cv2.setMouseCallback(MAP_WIN, on_mouse)
+                    _clicks_set.add(MAP_WIN)
+                _clicks_world[:] = [to_world]
+                # the 3D map, orbitable, with the top-down map as its ground
+                if _view3d[0] is None:
+                    _view3d[0] = View3D()
+                ext = max(hi[0] - lo[0], hi[1] - lo[1])
+                drv = scene.get("drive") or {}
+                L3, W3, H3 = (v / 1000 for v in cfg["robot"]["body_mm"])
+                _view3d[0].show(_view3d[0].render(
+                    lo, hi, ground=top, ground_res=ext / 400 / 2, points=points, meshes=meshes,
+                    robot=robot, body=(L3, W3, H3), cams=_cam_info(lc.registered_cams()),
+                    beam=(tof or {}).get("beam"), goal=drv.get("goal"), lines=lines + scene_edges(lc)))
+        if debug or windows:
+            # wait in the window loop, not time.sleep, so the windows stay responsive
+            if cv2.waitKey(max(1, int(1000 * (period - (time.time() - t0))))) & 0xFF == ord("q"):
                 break
-        time.sleep(max(0.0, period - (time.time() - t0)))
+        else:
+            time.sleep(max(0.0, period - (time.time() - t0)))

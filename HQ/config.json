@@ -8,7 +8,7 @@
     },
     {
       "name": "cam2",
-      "host": "cam2.local",
+      "host": "192.168.1.102",
       "mac": "04:b2:47:97:8e:54",
       "height_m": null
     }

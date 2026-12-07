@@ -1,0 +1,119 @@
+"""Replay a recorded run (`hq run --record`) through the current HQ code, in the viewer.
+
+`python -m hq replay [recordings/<run>] [--speed 4] [--start 600]`
+
+The recorded camera pictures (already undistorted) and the run's time-of-flight log
+(logs/tof_<same time>.csv) stand in for the cameras and the robot's sensor; everything
+else is the live loop (hq/app.py): registration, map, free space, planning display. No
+commands are sent to the robot.
+
+Time: recorded time is mapped onto the wall clock, `speed` times faster, so every age and
+time window in the loop (obstacle memory, freshness, ToF pairing) is in replayed time
+divided by `speed`. At speed 1 the replay is exactly as the run happened; faster, the
+loop (2 Hz) skips pictures in between, and things fade `speed` times sooner in run time.
+"""
+import bisect
+import csv
+import glob
+import json
+import os
+import time
+
+import cv2
+
+
+class Clock:
+    def __init__(self, t_first, speed=1.0, start_s=0.0):
+        self.t0, self.speed = t_first + start_s, speed
+        self.wall0 = time.time()
+
+    def to_wall(self, t_rec):
+        return self.wall0 + (t_rec - self.t0) / self.speed
+
+    def rec_now(self):
+        return self.t0 + (time.time() - self.wall0) * self.speed
+
+
+class ReplayStream:
+    """Stands in for camstream.CamStream: latest() is the newest recorded picture taken by
+    now (in replayed time), stamped with its recorded frame time on the wall clock."""
+
+    def __init__(self, run, name, k, ticks, clock):
+        self.name, self.run, self.k, self.clock = name, run, k, clock
+        self.ticks = [(tk["frame_t"][k], tk["i"]) for tk in ticks if tk.get("frame_t")]
+        self.times = [t for t, _ in self.ticks]
+        self._cache = (None, None)
+        self.fps = 0.0
+
+    def latest(self):
+        j = bisect.bisect_right(self.times, self.clock.rec_now()) - 1
+        if j < 0:
+            return None, 0.0
+        t, i = self.ticks[j]
+        if self._cache[0] != i:
+            img = cv2.imread(os.path.join(self.run, self.name, f"raw_{i:06d}.jpg"))
+            if img is None:                   # the recorder dropped this picture: keep the last
+                return self._cache[1], self.clock.to_wall(t)
+            self._cache = (i, img)
+        new = [u for u in self.times[max(0, j - 40):j + 1]]
+        new = sorted(set(new))                 # repeated stamps: the camera had nothing new
+        if len(new) > 1:
+            self.fps = round((len(new) - 1) / (new[-1] - new[0]), 1)     # in run time
+        return self._cache[1], self.clock.to_wall(t)
+
+    def wait_frame(self, timeout=None):
+        return self.latest()
+
+    def done(self):
+        return self.clock.rec_now() > self.times[-1] + 1.0
+
+
+class ReplayToF:
+    """Stands in for tof.ToFReceiver, from the run's CSV log."""
+
+    def __init__(self, path, clock):
+        self.clock, self.port, self.log_path = clock, "replay", path
+        self.rows = []
+        if path and os.path.exists(path):
+            for r in csv.DictReader(open(path)):
+                self.rows.append((float(r["t_recv"]), dict(d=int(r["d_mm"]), st=int(r["status"]))))
+        self.times = [t for t, _ in self.rows]
+
+    @property
+    def count(self):
+        return bisect.bisect_right(self.times, self.clock.rec_now())
+
+    def latest(self):
+        j = self.count - 1
+        return (self.clock.to_wall(self.rows[j][0]), self.rows[j][1]) if j >= 0 else (0.0, None)
+
+    def near(self, t, window=0.1):
+        tr = self.clock.t0 + (t - self.clock.wall0) * self.clock.speed     # wall -> recorded
+        w = window * self.clock.speed
+        a, b = bisect.bisect_left(self.times, tr - w), bisect.bisect_right(self.times, tr + w)
+        return [r for _, r in self.rows[a:b] if r.get("st") == 0]
+
+
+def open_replay(cfg, run, cams, speed=1.0, start_s=0.0):
+    ticks = [json.loads(l) for l in open(os.path.join(run, "scene.jsonl"))]
+    ticks = [tk for tk in ticks if tk.get("frame_t")]
+    recorded = [c["name"] for c in json.load(open(os.path.join(run, "cameras.json")))]
+    clock = Clock(min(min(tk["frame_t"]) for tk in ticks), speed, start_s)
+    streams = [ReplayStream(run, c.name, recorded.index(c.name), ticks, clock) for c in cams]
+    for c in cams:
+        c.undistort = lambda img: img          # recorded pictures are already undistorted
+    stamp = os.path.basename(os.path.normpath(run))
+    tof_path = os.path.join(cfg["root"], cfg.get("tof", {}).get("log_dir", "logs"), f"tof_{stamp}.csv")
+    tof = ReplayToF(tof_path, clock)
+    dur = ticks[-1]["t"] - ticks[0]["t"]
+    print(f"replaying {run}: {len(ticks)} ticks, {dur / 60:.1f} min of run time at {speed:g}x "
+          f"from {start_s / 60:.1f} min ({(dur - start_s) / speed / 60:.1f} min to watch); "
+          f"time-of-flight: {len(tof.rows)} readings" + ("" if tof.rows else f" (no {tof_path})"))
+    return streams, tof
+
+
+def latest_recording(root):
+    runs = sorted(glob.glob(os.path.join(root, "recordings", "*", "scene.jsonl")))
+    if not runs:
+        raise SystemExit("No recordings yet: `python -m hq run --record` makes one.")
+    return os.path.dirname(runs[-1])

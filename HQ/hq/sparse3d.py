@@ -35,7 +35,8 @@ import numpy as np
 
 from .geometry import fundamental, triangulate_points
 
-_sift = None
+import threading
+_tls = threading.local()      # one SIFT per thread (scene.py runs alongside the loop)
 
 
 def detect_corners(gray, mask, max_n=400, quality=0.02, min_dist=6):
@@ -50,9 +51,9 @@ def detect_corners(gray, mask, max_n=400, quality=0.02, min_dist=6):
 
 
 def describe(gray, pts, size=12.0):
-    global _sift
+    _sift = getattr(_tls, 'sift', None)
     if _sift is None:
-        _sift = cv2.SIFT_create()
+        _sift = _tls.sift = cv2.SIFT_create()
     kps = [cv2.KeyPoint(float(x), float(y), size) for x, y in pts]
     kps, d = _sift.compute(gray, kps)
     if d is None:

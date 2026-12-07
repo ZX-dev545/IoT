@@ -78,6 +78,14 @@ class LiveCal:
         self.epoch = 0                     # bumped when the map restarts in a new world frame
         self.lock = threading.Lock()
         self.log = log
+        # scene evidence (scene.py): the sheet's pose in the world (R, t: sheet -> world) once
+        # known, the latest result, and a generation counter that invalidates results computed
+        # before a camera moved or the map restarted
+        self.scene = None
+        self.sheet_pose = None
+        self.sheet_flip = [False] * self.n           # per camera: use the sheet's 180-deg alternative
+        self.scene_gen = 0
+        self.moved = []                             # cameras forgotten since the app last looked
         self._obj = np.c_[_marker_local(self.s), np.zeros(4)].astype(np.float64)
 
     def fix(self):
@@ -91,6 +99,13 @@ class LiveCal:
     def registered_cams(self):
         return [c for c, r in zip(self.cams, self.registered) if r]
 
+    def usable(self):
+        """Registered cameras with a pose uncertainty, however large. The map uses these
+        straight away and blurs by their uncertainty; nothing waits for a fit to settle."""
+        if getattr(self, "fixed", False):
+            return list(self.cams)
+        return [c for k, c in enumerate(self.cams) if self.registered[k] and self.sigma[k] is not None]
+
     def pose(self, corners):
         """Robot (pos, yaw, n_views) from the registered cameras, or None."""
         cs = [(c, cr) for c, cr, r in zip(self.cams, corners, self.registered) if r and cr is not None]
@@ -98,9 +113,15 @@ class LiveCal:
             return None
         return robot_pose(self.cfg, [c for c, _ in cs], [cr for _, cr in cs])
 
-    def update(self, corners, stamps=None, now=None):
+    def update(self, corners, stamps=None, now=None, driven=False):
         """Feed one set of detections (one (4,2) array or None per camera). Returns True if
-        it became a keyframe (and the camera poses may have changed)."""
+        it became a keyframe (and the camera poses may have changed). driven: HQ itself had
+        the robot moving around when these frames were taken (autodrive.py); then only
+        stopped keyframes are taken. The stamps say when HQ asked for each picture, not when
+        the camera took it, and stop-and-go bursts are faster than the frame-to-frame speed
+        suggests, so a moving keyframe could put the robot in two places at once while
+        claiming half a pixel of noise (simulation, 6 Dec 2026: rms 0.4 -> 33 px). HQ's own
+        driving stops after every burst anyway, so stopped views are never short."""
         if getattr(self, "fixed", False):
             return False
         now = time.time() if now is None else now
@@ -131,7 +152,8 @@ class LiveCal:
         sig = [None if c is None or speed[k] is None
                else float(np.hypot(0.5, speed[k] * (abs(ts[k] - t_ref) + self.capture_jitter_s)))
                for k, c in enumerate(corners)]
-        moving_ok = fresh and len(seen) >= 2 and all(speed[k] is not None for k in seen)
+        moving_ok = (fresh and not driven and len(seen) >= 2 and
+                     all(speed[k] is not None for k in seen))
         self.prev = [None if c is None else np.asarray(c, float) for c in corners]
         self.prev_t = ts
         # A camera too slow to deliver two frames during a stop (one picture per 7-15 s on a
@@ -164,7 +186,7 @@ class LiveCal:
     def pose_sigma(self, k):
         """(position m, angle rad) uncertainty of camera k, or (0, 0) for fixed poses."""
         if getattr(self, "fixed", False):
-            return 0.0, 0.0
+            return getattr(self, "fixed_sigma", {}).get(k, (0.0, 0.0))
         return self.sigma[k]
 
     def status(self):
@@ -175,7 +197,8 @@ class LiveCal:
                                                                 angle_deg=round(float(np.degrees(sg[1])), 2))
                            for c, sg in zip(self.cams, self.sigma)},
                     views_per_cam={c.name: sum(st["obs"][k] is not None for st in self.stops)
-                                   for k, c in enumerate(self.cams)})
+                                   for k, c in enumerate(self.cams)},
+                    scene=self.scene_status(), evidence=getattr(self, "evidence", None))
 
     # ------------------------------------------------------------------ keyframes
     def _is_new(self, corners):
@@ -211,6 +234,10 @@ class LiveCal:
             self.stops.append(st)
             if len(self.stops) > self.max_stops:            # keep the origin, drop the oldest after it
                 del self.stops[1]
+            # the state before any new camera is tried, to return to exactly if it is rejected
+            snap = ([(c.R.copy(), c.t.copy()) for c in self.cams],
+                    [None if x["x"] is None else x["x"].copy() for x in self.stops],
+                    list(self.registered), list(self.sigma), self.chi, self.rms, self.sheet_pose)
             self._place_pending()
             self._register_new(st)
             self._place_pending()
@@ -222,11 +249,29 @@ class LiveCal:
                 # sightings too close together, typically): undo it and wait for more spread
                 k = new[-1] if len(new) > 1 else new[0]
                 if sum(self.registered) > 1 and k != self._first_cam():
-                    self.registered[k] = False
-                    self.sigma[k] = None
+                    chi = self.chi
+                    # Back to exactly where things were: re-fitting from the failed attempt can
+                    # leave the placed camera in a wrong solution (live, 6 Dec 2026: cam1 ended
+                    # up 9 cm above the floor at 12 px after 24 rejected cam2 attempts).
+                    poses, xs, reg, sig, self.chi, self.rms, self.sheet_pose = snap
+                    for c, (R, t) in zip(self.cams, poses):
+                        c.R, c.t = R, t
+                    for x, x0 in zip(self.stops, xs):
+                        x["x"] = x0 if x0 is not None else x["x"]
+                    self.registered, self.sigma = reg, sig
+                    self.registered[k], self.sigma[k] = False, None
+                    # Its sightings don't agree with any one pose: most likely the camera was
+                    # moved while it gathered them. Keep only its latest few and gather afresh.
+                    mine = [x for x in self.stops if x["obs"][k] is not None]
+                    for x in mine[:-2]:
+                        x["obs"][k] = None
+                        x["sig"][k] = None
+                    if not hasattr(self, "why_not"):
+                        self.why_not = {}
+                    self.why_not[k] = f"its sightings disagreed by {chi:.0f} sigma (moved?)"
                     self.log(f"[livecal] {self.cams[k].name}: placement doesn't fit its sightings "
-                             f"({self.chi:.1f} sigma); waiting for more spread-out views")
-                    self._bundle_adjust()
+                             f"({chi:.1f} sigma): moved, or too few spread-out views; "
+                             f"keeping its latest {min(2, len(mine))} sightings and gathering afresh")
             self._trusted = [r and (self.chi is not None and self.chi <= 3.0) or t
                              for r, t in zip(self.registered, getattr(self, "_trusted", [False] * self.n))]
             self.version += 1
@@ -251,6 +296,41 @@ class LiveCal:
                 best = (key, R, tv.ravel())
         return best[1], best[2]
 
+    def _pnp_marker_both(self, cam, c):
+        """Both of IPPE's planar solutions (marker->camera) for one view."""
+        n, rvs, tvs, errs = cv2.solvePnPGeneric(self._obj, c, cam.K, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        return [(cv2.Rodrigues(rv)[0], tv.ravel()) for rv, tv in zip(rvs, tvs)]
+
+    def _place_from_shared(self, cam, shared, k, X, uv):
+        """A camera's pose from its sightings of already-placed robot poses. All marker
+        corners lie in one plane (z = marker height), and the robot often stays within a
+        small patch, so a direct solve over all of them can collapse into a degenerate pose
+        (camera in that plane, by the robot: live, 6 Dec 2026, cam2 "placed" 0.08 m up,
+        rejected 30 times). Instead: every sighting gives two candidate poses from its own
+        marker (as the first camera is placed); those with the camera above the marker are
+        refined against all sightings, and the one that fits best is kept."""
+        big = sorted(shared, key=lambda s: -cv2.contourArea(np.float32(s["obs"][k])))[:8]
+        best = None
+        for s in big:
+            Rw, p = _rz(s["x"][2]), np.array([s["x"][0], s["x"][1], self.h])
+            for Rcm, tcm in self._pnp_marker_both(cam, s["obs"][k]):
+                R0 = Rcm @ Rw.T
+                t0 = tcm - R0 @ p
+                ok, rv, tv = cv2.solvePnP(X, uv, cam.K, None, cv2.Rodrigues(R0)[0], t0.reshape(3, 1),
+                                          useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+                if not ok:
+                    continue
+                R, t = cv2.Rodrigues(rv)[0], tv.ravel()
+                if (-R.T @ t)[2] <= self.h + 0.05:          # a camera below/at the marker: no
+                    continue
+                Xc = X @ R.T + t
+                if (Xc[:, 2] <= 0).any():
+                    continue
+                e = np.sqrt(np.mean(np.sum(((Xc @ cam.K.T)[:, :2] / Xc[:, 2:] - uv) ** 2, axis=1)))
+                if best is None or e < best[0]:
+                    best = (e, R, t)
+        return None if best is None else best[1:]
+
     def _register_new(self, st):
         """The first camera is placed from the origin keyframe alone (it defines the frame).
         Any other camera waits for 3 keyframes it shares with placed robot poses and is
@@ -271,14 +351,14 @@ class LiveCal:
                 first = False
             else:
                 shared = [s for s in self.stops if s["x"] is not None and s["obs"][k] is not None]
-                if len(shared) < 3:
+                if len(shared) < getattr(self, "min_shared", 3):
                     continue
                 X = np.vstack([_corners_world(s["x"], self.s, self.h) for s in shared])
                 uv = np.vstack([s["obs"][k] for s in shared])
-                ok, rv, tv = cv2.solvePnP(X, uv, cam.K, None, flags=cv2.SOLVEPNP_SQPNP)
-                if not ok:
+                best = self._place_from_shared(cam, shared, k, X, uv)
+                if best is None:
                     continue
-                cam.R, cam.t = cv2.Rodrigues(rv)[0], tv.ravel()
+                cam.R, cam.t = best
             self.registered[k] = True
             self.strikes[k] = 0
             self.log(f"[livecal] {cam.name} registered at {np.round(cam.centre, 2)} m")
@@ -351,10 +431,18 @@ class LiveCal:
         self.sigma = [None] * self.n
         self._trusted = [False] * self.n
         self.epoch += 1
+        self.scene, self.sheet_pose, self.sheet_flip = None, None, [False] * self.n
+        self.scene_gen += 1
+        self.moved = list(range(self.n))
 
     def _forget(self, k):
         self.log(f"[livecal] {self.cams[k].name} has moved: re-registering it")
         self.registered[k] = False
+        self.scene = None
+        self.scene_gen += 1
+        self.moved.append(k)
+        if not any(self.registered[j] for j in range(self.n) if j != k):
+            self.sheet_pose = None
         self.strikes[k] = 0
         self.sigma[k] = None
         for st in self.stops:
@@ -362,49 +450,277 @@ class LiveCal:
             st["sig"][k] = None
         self.stops = [self.stops[0]] + [st for st in self.stops[1:] if any(o is not None for o in st["obs"])]
 
+    # ------------------------------------------------------------------ scene evidence
+    def scene_update(self, res, gen):
+        """Take a scene.py result (computed for scene generation `gen`): fix the sheet's pose
+        in the world from a placed camera that sees it, place any camera that sees the sheet
+        too (no robot sighting needed), then refit everything together."""
+        if getattr(self, "fixed", False) or res is None or gen != self.scene_gen:
+            return False
+        with self.lock:
+            self.scene = dict(res, pair_ok=[np.ones(len(p[2]), bool) for p in res["pairs"]])
+            if any(self.registered):
+                self._sheet_init()
+                self._place_from_sheet()
+                self._bundle_adjust()
+                self._trusted = [r and (self.chi is not None and self.chi <= 3.0) or t
+                                 for r, t in zip(self.registered, getattr(self, "_trusted", [False] * self.n))]
+                self.version += 1
+        return True
+
+    def scene_status(self):
+        sc = self.scene
+        if sc is None:
+            return None
+        return dict(sheet=[None if r is None else r["n_squares"] for r in sc["sheet"]],
+                    sheet_placed=self.sheet_pose is not None,
+                    verticals=[0 if v is None else len(v[0]) for v in sc["vert"]],
+                    corner_pairs=int(sum(ok.sum() for ok in sc["pair_ok"])),
+                    band_px=[round(p[4], 1) for p in sc["pairs"]],
+                    consensus={f"{self.cams[i].name}-{self.cams[j].name}": None if r is None else dict(
+                        corners=r["n_points"], sheet=r["n_fixed_kept"], edges=r["n_lines"], vps=r["n_vps"],
+                        rival=r["rival"], ambiguous=r["ambiguous"], moved_deg=round(r["moved_deg"], 2))
+                        for (i, j), r in sc.get("consensus", {}).items()})
+
+    def _sheet_obs(self, k):
+        sh = None if self.scene is None else self.scene["sheet"][k]
+        if sh is None:
+            return None
+        obj = np.c_[sh["obj"], np.zeros(len(sh["obj"]))]
+        return obj, np.asarray(sh["px_alt"] if self.sheet_flip[k] else sh["px"], float), sh["sigma_px"]
+
+    def _sheet_to_cam(self, k):
+        obj, px, _ = self._sheet_obs(k)
+        K = self.cams[k].K
+        ok, rv, tv = cv2.solvePnP(obj, px, K, None, flags=cv2.SOLVEPNP_IPPE)
+        ok, rv, tv = cv2.solvePnP(obj, px, K, None, rv, tv, True, cv2.SOLVEPNP_ITERATIVE)
+        return cv2.Rodrigues(rv)[0], tv.ravel()
+
+    def _sheet_init(self):
+        if self.sheet_pose is not None:
+            return
+        ks = [k for k in range(self.n) if self.registered[k] and self._sheet_obs(k) is not None]
+        if not ks:
+            return
+        k = max(ks, key=lambda k: len(self._sheet_obs(k)[0]))
+        Rs, ts = self._sheet_to_cam(k)
+        c = self.cams[k]
+        self.sheet_pose = (c.R.T @ Rs, c.R.T @ (ts - c.t))
+        self.log(f"[livecal] sheet found by {c.name} ({self.scene['sheet'][k]['n_squares']} squares) "
+                 f"at {np.round(self.sheet_pose[1], 2)} m")
+
+    def _snapshot(self):
+        return ([(c.R.copy(), c.t.copy()) for c in self.cams],
+                [None if x["x"] is None else x["x"].copy() for x in self.stops],
+                list(self.registered), list(self.sigma), self.chi, self.rms, self.sheet_pose,
+                list(self.sheet_flip))
+
+    def _restore(self, snap):
+        poses, xs, self.registered, self.sigma, self.chi, self.rms, self.sheet_pose, self.sheet_flip = \
+            snap[0], snap[1], list(snap[2]), list(snap[3]), snap[4], snap[5], snap[6], list(snap[7])
+        for c, (R, t) in zip(self.cams, poses):
+            c.R, c.t = R.copy(), t.copy()
+        for x, x0 in zip(self.stops, xs):
+            x["x"] = None if x0 is None else x0.copy()
+
+    def _place_from_sheet(self):
+        """A camera that sees the sheet, when a placed camera sees it too, is placed through
+        it: camera <- sheet (its own view) <- world (the sheet's pose). Both of the sheet's
+        orientations (as fitted, and turned 180 deg) are tried; the fitted one is kept unless
+        only the other fits all the evidence (robot sightings, corners) within 3 sigma."""
+        if self.sheet_pose is None:
+            return
+        Rw, tw = self.sheet_pose
+        for k in range(self.n):
+            if self.registered[k] or self._sheet_obs(k) is None:
+                continue
+            snap = self._snapshot()
+            tried = []
+            for flip in (False, True):
+                self.sheet_flip[k] = flip
+                Rs, ts = self._sheet_to_cam(k)
+                c = self.cams[k]
+                c.R = Rs @ Rw.T
+                c.t = ts - c.R @ tw
+                self.registered[k] = True
+                self._bundle_adjust()
+                tried.append((self.chi, flip, self._snapshot()))
+                self._restore(snap)
+            ok = [t for t in tried if t[0] is not None and t[0] <= 3.0]
+            if not ok:
+                if not hasattr(self, "why_not"):
+                    self.why_not = {}
+                self.why_not[k] = (f"sees the sheet, but neither orientation fits the other evidence "
+                                   f"({', '.join('-' if t[0] is None else f'{t[0]:.1f}' for t in tried)} sigma)")
+                self.log(f"[livecal] {self.cams[k].name}: {self.why_not[k]}")
+                continue
+            chi, flip, best = ok[0]
+            self._restore(best)
+            other = tried[1 - int(flip)][0]
+            self.log(f"[livecal] {self.cams[k].name} registered from the sheet at "
+                     f"{np.round(self.cams[k].centre, 2)} m (fit {chi:.2f} sigma; sheet turned 180 deg: "
+                     f"{'-' if other is None else f'{other:.1f}'} sigma)")
+            if hasattr(self, "why_not"):
+                self.why_not.pop(k, None)
+
     # ------------------------------------------------------------------ bundle adjustment
-    def _bundle_adjust(self):
+    def _bundle_adjust(self, _again=6):
+        """One fit over everything the placed cameras have seen: robot marker sightings (camera
+        poses and robot poses), the sheet (its pose, if two placed cameras see it), corners
+        both cameras agree on (their 3D positions), and vertical edges (each camera's tilt).
+        Corners that still disagree by over 3 sigma after the fit are dropped and it refits."""
         ks = [k for k in range(self.n) if self.registered[k]]
         sts = [st for st in self.stops if st["x"] is not None]
         obs = [(i, j, st["obs"][k], st["sig"][k]) for j, st in enumerate(sts) for i, k in enumerate(ks)
                if st["obs"][k] is not None]
-        if len(sts) < 2 or not obs:
+        if not sts or not ks:
             return
-        nc, ns = len(ks), len(sts)
-        npar = 6 * nc + 3 * (ns - 1)                         # stop 0 is the gauge: fixed at 0
+        sc = self.scene
+        sheet = []
+        if sc is not None and self.sheet_pose is not None:
+            sheet = [(i, *self._sheet_obs(k)) for i, k in enumerate(ks) if self._sheet_obs(k) is not None]
+            if len(sheet) < 2:
+                sheet = []
+        pts = []                                             # (i, j, u1, u2, X0)
+        if sc is not None:
+            for (a, b, u1, u2, band), ok in zip(sc["pairs"], sc["pair_ok"]):
+                if a in ks and b in ks and ok.any():
+                    from .geometry import triangulate_points
+                    X = triangulate_points(self.cams[a], u1[ok], self.cams[b], u2[ok])
+                    for m in range(len(X)):
+                        pts.append((ks.index(a), ks.index(b), u1[ok][m], u2[ok][m], X[m]))
+        verts = []                                           # (i, normals, sigmas, camera k)
+        if sc is not None:
+            for i, k in enumerate(ks):
+                v = sc["vert"][k]
+                if v is not None and len(v[0]):
+                    verts.append((i, v[0], v[1], k))
+        if len(sts) < 2 and not (sheet or pts or verts):
+            return
+        if not obs and not sheet:
+            return
+        from .scene import CORNER_PX
+        nc, ns, nsh, npt = len(ks), len(sts), 6 if sheet else 0, len(pts)
+        o_st, o_sh = 6 * nc, 6 * nc + 3 * (ns - 1)
+        o_pt = o_sh + nsh
+        npar = o_pt + 3 * npt
 
         def unpack(p):
-            return p[:6 * nc].reshape(nc, 6), np.vstack([sts[0]["x"], p[6 * nc:].reshape(ns - 1, 3)])
+            return p[:6 * nc].reshape(nc, 6), np.vstack([sts[0]["x"], p[o_st:o_sh].reshape(ns - 1, 3)])
+
+        def proj(pose, K, X):
+            R = cv2.Rodrigues(pose[:3])[0]
+            Xc = X @ R.T + pose[3:]
+            return (Xc @ K.T)[:, :2] / Xc[:, 2:]
+
+        n_v = sum(len(v[1]) for v in verts)
+        n_res = 8 * len(obs) + sum(2 * len(o[1]) for o in sheet) + 4 * npt + n_v
 
         def residuals(p):
             poses, xs = unpack(p)
-            out = np.empty(8 * len(obs))
-            for m, (i, j, o, sg) in enumerate(obs):
-                uv, _ = cv2.projectPoints(_corners_world(xs[j], self.s, self.h), poses[i, :3], poses[i, 3:],
-                                          self.cams[ks[i]].K, None)
-                out[8 * m:8 * m + 8] = (uv.reshape(4, 2) - o).ravel() / sg
+            out = np.empty(n_res)
+            m = 0
+            for i, j, o, sg in obs:
+                uv = proj(poses[i], self.cams[ks[i]].K, _corners_world(xs[j], self.s, self.h))
+                out[m:m + 8] = (uv - o).ravel() / sg
+                m += 8
+            if sheet:
+                Rs, ts = cv2.Rodrigues(p[o_sh:o_sh + 3])[0], p[o_sh + 3:o_sh + 6]
+                for i, obj, px, sg in sheet:
+                    uv = proj(poses[i], self.cams[ks[i]].K, obj @ Rs.T + ts)
+                    out[m:m + 2 * len(px)] = (uv - px).ravel() / sg
+                    m += 2 * len(px)
+            if npt:
+                X = p[o_pt:].reshape(npt, 3)
+                for q, (i, j, u1, u2, _) in enumerate(pts):
+                    out[m:m + 2] = (proj(poses[i], self.cams[ks[i]].K, X[q:q + 1])[0] - u1) / CORNER_PX
+                    out[m + 2:m + 4] = (proj(poses[j], self.cams[ks[j]].K, X[q:q + 1])[0] - u2) / CORNER_PX
+                    m += 4
+            for i, nrm, sg, _ in verts:
+                up = cv2.Rodrigues(poses[i][:3])[0][:, 2]     # world vertical in camera coordinates
+                out[m:m + len(sg)] = (nrm @ up) / sg
+                m += len(sg)
             return out
 
-        A = lil_matrix((8 * len(obs), npar), dtype=int)
-        for m, (i, j, _, _) in enumerate(obs):
-            A[8 * m:8 * m + 8, 6 * i:6 * i + 6] = 1
+        A = lil_matrix((n_res, npar), dtype=int)
+        m = 0
+        for i, j, _, _ in obs:
+            A[m:m + 8, 6 * i:6 * i + 6] = 1
             if j > 0:
-                A[8 * m:8 * m + 8, 6 * nc + 3 * (j - 1):6 * nc + 3 * j] = 1
-        p0 = np.concatenate([np.r_[cv2.Rodrigues(self.cams[k].R)[0].ravel(), self.cams[k].t] for k in ks] +
-                            [st["x"] for st in sts[1:]])
+                A[m:m + 8, o_st + 3 * (j - 1):o_st + 3 * j] = 1
+            m += 8
+        for i, obj, px, sg in sheet:
+            A[m:m + 2 * len(px), 6 * i:6 * i + 6] = 1
+            A[m:m + 2 * len(px), o_sh:o_sh + 6] = 1
+            m += 2 * len(px)
+        for q, (i, j, *_ ) in enumerate(pts):
+            A[m:m + 2, 6 * i:6 * i + 6] = 1
+            A[m + 2:m + 4, 6 * j:6 * j + 6] = 1
+            A[m:m + 4, o_pt + 3 * q:o_pt + 3 * q + 3] = 1
+            m += 4
+        for i, nrm, sg, _ in verts:
+            A[m:m + len(sg), 6 * i:6 * i + 3] = 1
+            m += len(sg)
+        blocks = [np.r_[cv2.Rodrigues(self.cams[k].R)[0].ravel(), self.cams[k].t] for k in ks]
+        blocks += [st["x"] for st in sts[1:]]
+        if sheet:
+            blocks.append(np.r_[cv2.Rodrigues(self.sheet_pose[0])[0].ravel(), self.sheet_pose[1]])
+        blocks += [q[4] for q in pts]
+        p0 = np.concatenate(blocks)
         sol = least_squares(residuals, p0, jac_sparsity=A, loss="huber", f_scale=4.0,
-                            x_scale="jac", max_nfev=60)
+                            x_scale="jac", max_nfev=80)
+        # corners and vertical edges that still disagree with everything else by over 3 sigma
+        # are dropped, the worst first: only those within half of the largest disagreement go
+        # each round, then it refits (up to 6 rounds). Dropping all over 3 sigma at once drops
+        # good ones that the bad ones have pulled the fit away from (6 Dec 2026: cam1's 4
+        # wrong verticals stayed, cam2's good ones went). Verticals need this as much as
+        # corners: a camera whose tilt is unsure (7 deg) takes edges 6-17 deg off vertical as
+        # vertical; they disagree with the sheet and the corners, which raises the
+        # uncertainty, which lets in more of them.
+        if _again and (npt or n_v):
+            rc = np.abs(sol.fun[n_res - 4 * npt - n_v:n_res - n_v].reshape(npt, 4)).max(1) if npt else np.zeros(0)
+            rv = np.abs(sol.fun[n_res - n_v:]) if n_v else np.zeros(0)
+            worst = max(rc.max(initial=0), rv.max(initial=0))
+            if worst > 3.0:
+                cut = max(3.0, worst / 2)
+                bad = rc > cut
+                q = 0
+                for (a, b, u1, u2, band), ok in zip(sc["pairs"], sc["pair_ok"]):
+                    if a in ks and b in ks:
+                        idx = np.nonzero(ok)[0]
+                        ok[idx[bad[q:q + len(idx)]]] = False
+                        q += len(idx)
+                m = 0
+                for i, nrm, sg, k in verts:
+                    keep = rv[m:m + len(sg)] <= cut
+                    m += len(sg)
+                    if not keep.all():
+                        sc["vert"][k] = (nrm[keep], sg[keep])
+                        if sc.get("segs") is not None and sc["segs"][k] is not None and len(sc["segs"][k]) == len(keep):
+                            sc["segs"][k] = sc["segs"][k][keep]
+                return self._bundle_adjust(_again=_again - 1)
         poses, xs = unpack(sol.x)
         for i, k in enumerate(ks):
             self.cams[k].R = cv2.Rodrigues(poses[i, :3])[0]
             self.cams[k].t = poses[i, 3:].copy()
         for st, x in zip(sts, xs):
             st["x"] = x
-        w = np.repeat([sg for _, _, _, sg in obs], 8)
-        self.rms = float(np.sqrt(np.mean((sol.fun * w) ** 2)))        # px
+        if sheet:
+            self.sheet_pose = (cv2.Rodrigues(sol.x[o_sh:o_sh + 3])[0], sol.x[o_sh + 3:o_sh + 6].copy())
+        if obs:
+            w = np.repeat([sg for _, _, _, sg in obs], 8)
+            self.rms = float(np.sqrt(np.mean((sol.fun[:8 * len(obs)] * w) ** 2)))   # px, marker corners
         dof = max(len(sol.fun) - npar, 1)
         self.chi = float(np.sqrt(np.sum(sol.fun ** 2) / dof))          # in units of sigma
+        self.evidence = dict(marker=len(obs), sheet=sum(len(o[1]) for o in sheet), corners=npt,
+                             verticals=n_v)
         self._covariance(sol, ks, nc)
+        self.sheet_sigma = None
+        if sheet:
+            J = sol.jac.toarray() if hasattr(sol.jac, "toarray") else np.asarray(sol.jac)
+            C = np.linalg.pinv(J.T @ J)[o_sh:o_sh + 6, o_sh:o_sh + 6] * max(1.0, self.chi ** 2)
+            self.sheet_sigma = (float(np.sqrt(max(np.trace(C[3:, 3:]), 0))),
+                                float(np.sqrt(max(np.trace(C[:3, :3]), 0))))
 
     def _covariance(self, sol, ks, nc):
         """Each camera's position and angle uncertainty from the fit: covariance =

@@ -66,11 +66,24 @@ def robot_at(t, move=3.0, wait=2.5):
     return a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), a[2] + f * d
 
 
+FOLLOW = None          # pose file written by tests.fake_robot --pose-file
+
+
+def robot_now(t):
+    if FOLLOW:
+        try:
+            return tuple(json.load(open(FOLLOW)))
+        except (OSError, ValueError):
+            pass
+    return robot_at(t)
+
+
 def frame(cam, cfg, t, with_boxes=True):
+    pose = robot_now(t)          # the shutter: where the robot is when the picture is asked for
     gray, _ = render(cam, BOXES if with_boxes else [])
     rng = np.random.default_rng(int(t * 10) % 1000)
     if with_boxes:
-        gray = draw_marker(gray, cam, cfg, robot_at(t))
+        gray = draw_marker(gray, cam, cfg, pose)
     gray = np.clip(gray + rng.normal(0, 2, gray.shape), 0, 255).astype(np.uint8)
     return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
@@ -81,6 +94,14 @@ def serve(cam, cfg, port):
             pass
 
         def do_GET(self):
+            if self.path.startswith("/capture"):          # snapshot mode (config snapshot_hz)
+                ok, jpg = cv2.imencode(".jpg", frame(cam, cfg, time.time()), [cv2.IMWRITE_JPEG_QUALITY, 90])
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.end_headers()
+                self.wfile.write(jpg.tobytes())
+                return
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace;boundary=frame")
             self.end_headers()
@@ -98,10 +119,15 @@ def serve(cam, cfg, port):
 
 
 def main():
+    global FOLLOW
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--follow", help="draw the robot where tests.fake_robot --pose-file says it is")
+    FOLLOW = ap.parse_args().follow
     base = json.load(open(os.path.join(HERE, "..", "config.json")))
     cfg = dict(base)
-    cfg["cameras"] = [{"name": "cam1", "host": "127.0.0.1", "stream_port": 8181, "height_m": 1.5},
-                      {"name": "cam2", "host": "127.0.0.1", "stream_port": 8182, "height_m": 1.3}]
+    cfg["cameras"] = [{"name": "cam1", "host": "127.0.0.1", "stream_port": 8181, "http_port": 8181, "height_m": 1.5},
+                      {"name": "cam2", "host": "127.0.0.1", "stream_port": 8182, "http_port": 8182, "height_m": 1.3}]
     cfg["calib_dir"] = "tests/fake_calib"
     cfg["region"] = None            # the world frame is the robot's first stop: let HQ size it
     cfg["viewer_port"] = 8010

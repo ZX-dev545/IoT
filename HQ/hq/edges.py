@@ -80,8 +80,9 @@ def _band_interval(F, s1, s2):
 
 def match_and_triangulate(c1, segs1, c2, segs2, region_lo, region_hi,
                           cols1=None, cols2=None, max_colour_diff=25.0,
-                          min_overlap=0.6, ambiguity=0.85, min_len_m=0.03):
-    """Greedy one-to-one matching; returns list of (A, B) 3D segments.
+                          min_overlap=0.6, ambiguity=0.85, min_len_m=0.03, return_pairs=False):
+    """Greedy one-to-one matching; returns list of (A, B) 3D segments (with return_pairs: list
+    of (i, j, (A, B)), i and j indexing segs1 and segs2).
 
     Two views give only the epipolar constraint geometrically (any two rays meet
     inside both silhouettes), so candidate pairs are also scored on the colours
@@ -127,5 +128,5 @@ def match_and_triangulate(c1, segs1, c2, segs2, region_lo, region_hi,
         alt = max(np.max(np.delete(score[i], j), initial=0), np.max(np.delete(score[:, j], i), initial=0))
         if alt >= ambiguity * score[i, j]:
             continue
-        out.append(seg3d[i, j])
+        out.append((int(i), int(j), seg3d[i, j]) if return_pairs else seg3d[i, j])
     return out

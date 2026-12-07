@@ -6,12 +6,15 @@
 // ---------- motor driver pins ----------
 // Two inputs per motor, as on L9110S / DRV8833 / L298N (IN1-IN4) / TB6612 (AIN1, AIN2...).
 // The kit wires the driver to 12, 13, 14, 15. Wheel test on 4 Dec 2026: 12/13 = left,
-// 14/15 = right, both forward with INVERT 0. If the motor wiring is ever changed: if "w"
-// spins the robot, swap the L and R pairs; if a wheel runs backwards, set its INVERT.
-#define MOTOR_L_A   12   // left motor, input A  (e.g. IN1)
-#define MOTOR_L_B   13   // left motor, input B  (e.g. IN2)
-#define MOTOR_R_A   14   // right motor, input A (e.g. IN3)
-#define MOTOR_R_B   15   // right motor, input B (e.g. IN4)
+// 14/15 = right, both forward with INVERT 0. That test only checked "forward": the first
+// HQ-planned drive (7 Dec 2026) turned clockwise when told to turn anticlockwise (marker
+// seen from above), so the sides are the other way round: 14/15 = left, 12/13 = right.
+// If the motor wiring is ever changed: if "w" spins the robot, swap the L and R pairs; if
+// a wheel runs backwards, set its INVERT; if it turns the wrong way, swap the pairs.
+#define MOTOR_L_A   14   // left motor, input A  (e.g. IN1)
+#define MOTOR_L_B   15   // left motor, input B  (e.g. IN2)
+#define MOTOR_R_A   12   // right motor, input A (e.g. IN3)
+#define MOTOR_R_B   13   // right motor, input B (e.g. IN4)
 
 // Separate speed (enable) pins, only if the driver has them and they're wired
 // to the ESP32: L298N ENA/ENB (jumpers removed) or TB6612 PWMA/PWMB. Otherwise -1,
