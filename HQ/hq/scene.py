@@ -118,6 +118,14 @@ def vertical_segments(segs, cam, sigma_ang=0.0, false_rate=0.05, with_mask=False
     return (n[best], sig[best]) + ((best,) if with_mask else ())
 
 
+def _explained(r):
+    """What a placement search's winner explains beyond the sheet (which fits either way):
+    matched points, edges between them, edge pairs and vanishing points. 0 if ambiguous."""
+    if r is None or r["ambiguous"]:
+        return 0
+    return int(r["n_points"] - r["n_fixed_kept"] + 2 * len(r.get("edges") or ()) + r["n_lines"] + r["n_vps"])
+
+
 class SceneEvidence:
     """Keeps each camera's median of recent frames and works out, in the background, what the
     cameras can agree on. LiveCal reads `result` (and `version`, bumped per new result)."""
@@ -159,7 +167,8 @@ class SceneEvidence:
             self.busy = True
             snap = dict(R=[c.R.copy() for c in self.cams], t=[c.t.copy() for c in self.cams],
                         reg=list(lc.registered), sig=[lc.sigma[k] for k in range(len(self.cams))],
-                        gen=lc.scene_gen)
+                        gen=lc.scene_gen,
+                        alt={k: (a["R"].copy(), a["t"].copy()) for k, a in getattr(lc, "flip_pending", {}).items()})
             threading.Thread(target=self._run, args=(snap,), daemon=True).start()
 
     def medians(self):
@@ -207,6 +216,22 @@ class SceneEvidence:
                 out["consensus"][(i, j)] = r
                 if r is not None and not r["ambiguous"] and len(r["kept"][0]):
                     out["pairs"].append((i, j, *r["kept"], r["band"]))
+        # a provisional sheet orientation (livecal.flip_pending): search the other one too
+        out["flip_check"] = {}
+        for k, (R_alt, t_alt) in (snap.get("alt") or {}).items():
+            others = [j for j in reg if j != k]
+            if not others or med[k] is None:
+                continue
+            j = others[0]
+            i_, j_ = (k, j) if k < j else (j, k)
+            r_cur = out["consensus"].get((i_, j_))
+            alt = [Camera(c.name, c.K, np.zeros(5), c.size, c.R, c.t) for c in cams]
+            alt[k] = Camera(cams[k].name, cams[k].K, np.zeros(5), cams[k].size, R_alt, t_alt)
+            r_alt = self._consensus(alt[i_], alt[j_], med[i_], med[j_], snap["sig"][i_], snap["sig"][j_],
+                                    out["sheet"][i_], out["sheet"][j_])
+            out["flip_check"][k] = (_explained(r_cur), _explained(r_alt))
+            self.log(f"[scene] {cams[k].name} sheet orientation: as placed explains {_explained(r_cur)}, "
+                     f"turned round {_explained(r_alt)} (points and lines beyond the sheet)")
         with self.lock:
             self.result = out
             self.version += 1

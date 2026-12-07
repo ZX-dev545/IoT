@@ -341,6 +341,22 @@ def camera_view(im, cam, lc, k, marker, segs, pts2d, matched, points, meshes, ro
     return v
 
 
+def footprint_points(meshes, step=0.03):
+    """Points filling each obstacle's floor footprint (convex hull of its vertices in xy),
+    at the obstacle's height, every `step` m: for the planner."""
+    out = []
+    for v, _ in meshes:
+        v = np.asarray(v, float)
+        hull = cv2.convexHull((v[:, :2] / step).astype(np.float32))
+        x0, y0 = np.floor(hull.reshape(-1, 2).min(0)).astype(int)
+        x1, y1 = np.ceil(hull.reshape(-1, 2).max(0)).astype(int)
+        for gx in range(x0, x1 + 1):
+            for gy in range(y0, y1 + 1):
+                if cv2.pointPolygonTest(hull, (float(gx), float(gy)), False) >= 0:
+                    out.append((gx * step, gy * step, float(v[:, 2].max())))
+    return np.array(out).reshape(-1, 3)
+
+
 def plane_pairs(lc, i, j):
     """Matched point pairs (camera i, camera j) from the latest placement search between
     cameras i and j, for fitting the floor mapping (DynamicObstacles.update), or None."""
@@ -651,6 +667,13 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 ps = psig if len(Pp) == len(P) else np.zeros(len(Pp))
                 # what the time-of-flight sensor hit in the last minute: measured from the robot
                 # itself, so near-certain and placed relative to the robot, unlike camera points
+                # the obstacles' footprints, not just their corner points: a box's middle is
+                # as solid as its corners (sampled every 3 cm, at the points' precision)
+                foot = footprint_points(meshes)
+                if len(foot):
+                    Pp = np.r_[Pp.reshape(-1, 3), foot]
+                    prob = np.r_[prob, [0.84] * len(foot)]
+                    ps = np.r_[ps, [float(np.median(psig)) if len(psig) else 0.0] * len(foot)]
                 tof_hits[:] = [h for h in tof_hits if now - h[0] < 60]
                 if tof_hits:
                     Pp = np.r_[Pp.reshape(-1, 3), [h[1] for h in tof_hits]]

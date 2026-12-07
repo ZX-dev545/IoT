@@ -84,6 +84,9 @@ class LiveCal:
         self.scene = None
         self.sheet_pose = None
         self.sheet_flip = [False] * self.n           # per camera: use the sheet's 180-deg alternative
+        # camera k -> the other orientation's pose, while the robot sightings can't tell the
+        # two apart; the next scene pass searches both and what both cameras see decides
+        self.flip_pending = {}
         self.scene_gen = 0
         self.moved = []                             # cameras forgotten since the app last looked
         self._obj = np.c_[_marker_local(self.s), np.zeros(4)].astype(np.float64)
@@ -432,6 +435,7 @@ class LiveCal:
         self._trusted = [False] * self.n
         self.epoch += 1
         self.scene, self.sheet_pose, self.sheet_flip = None, None, [False] * self.n
+        self.flip_pending = {}
         self.scene_gen += 1
         self.moved = list(range(self.n))
 
@@ -459,6 +463,7 @@ class LiveCal:
             return False
         with self.lock:
             self.scene = dict(res, pair_ok=[np.ones(len(p[2]), bool) for p in res["pairs"]])
+            self._decide_flips(res.get("flip_check") or {})
             if any(self.registered):
                 self._sheet_init()
                 self._place_from_sheet()
@@ -467,6 +472,33 @@ class LiveCal:
                                  for r, t in zip(self.registered, getattr(self, "_trusted", [False] * self.n))]
                 self.version += 1
         return True
+
+    def _decide_flips(self, checks, margin=1.5, min_gap=4):
+        """Settle a provisional sheet orientation (flip_pending) by the scene pass's placement
+        search of both: the orientation whose placement explains clearly more (margin times
+        as much, and min_gap more) wins; otherwise ask again next pass."""
+        for k, (s_cur, s_alt) in checks.items():
+            if k not in self.flip_pending or self.sheet_pose is None:
+                continue
+            name = self.cams[k].name
+            if s_alt >= margin * s_cur and s_alt - s_cur >= min_gap:
+                alt = self.flip_pending.pop(k)
+                Rw, tw = self.sheet_pose
+                self.sheet_flip[k] = alt["flip"]
+                Rs, ts = self._sheet_to_cam(k)
+                c = self.cams[k]
+                c.R = Rs @ Rw.T
+                c.t = ts - c.R @ tw
+                self._bundle_adjust()
+                self.version += 1
+                self.log(f"[livecal] {name}: the sheet's other orientation explains more of what both "
+                         f"cameras see ({s_alt} against {s_cur}): turned round, now at {np.round(c.centre, 2)} m")
+            elif s_cur >= margin * s_alt and s_cur - s_alt >= min_gap:
+                self.flip_pending.pop(k)
+                self.log(f"[livecal] {name}: sheet orientation confirmed by what both cameras see "
+                         f"({s_cur} against {s_alt} for the other)")
+            else:
+                self.log(f"[livecal] {name}: sheet orientation still undecided ({s_cur} against {s_alt})")
 
     def scene_status(self):
         sc = self.scene
@@ -560,6 +592,15 @@ class LiveCal:
             self.log(f"[livecal] {self.cams[k].name} registered from the sheet at "
                      f"{np.round(self.cams[k].centre, 2)} m (fit {chi:.2f} sigma; sheet turned 180 deg: "
                      f"{'-' if other is None else f'{other:.1f}'} sigma)")
+            if len(ok) == 2:
+                # both orientations fit the robot sightings: provisional. The scene pass
+                # searches both placements; the one that explains more of what both cameras
+                # see (the skirting, box edges, corners; not the sheet, which fits either) wins.
+                alt = ok[1]
+                R_alt, t_alt = alt[2][0][k]
+                self.flip_pending[k] = dict(flip=alt[1], R=R_alt.copy(), t=t_alt.copy(), chi=(chi, alt[0]))
+                self.log(f"[livecal] {self.cams[k].name}: both sheet orientations fit the robot sightings; "
+                         f"the next scene pass decides by what both cameras see")
             if hasattr(self, "why_not"):
                 self.why_not.pop(k, None)
 

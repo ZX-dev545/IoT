@@ -49,27 +49,29 @@ def floor_from_pairs(H0, pi, pj, size_i, gate_px, thr_px=3.0, min_inliers=12):
     the overlap within gate_px of the pose-based floor H0 (gate = 3 sigma of how far the
     placements' uncertainty can move a floor point in the picture). A box top or a wall
     is further from the predicted floor than that unless the placement is too unsure to
-    tell them apart, and then nothing is known anyway. Returns (H, n_inliers) or (H0, 0)."""
+    tell them apart, and then nothing is known anyway. Returns (H, n_inliers, inlier points
+    in camera j) or (H0, 0, empty)."""
     pi, pj = np.asarray(pi, np.float64).reshape(-1, 2), np.asarray(pj, np.float64).reshape(-1, 2)
+    none = np.zeros((0, 2))
     if len(pi) < min_inliers:
-        return H0, 0
+        return H0, 0, none
     # only pairs the prediction already puts near each other can be floor
     pred = cv2.perspectiveTransform(pi[:, None], H0)[:, 0]
     near = np.linalg.norm(pred - pj, axis=1) < gate_px
     if near.sum() < min_inliers:
-        return H0, 0
+        return H0, 0, none
     H, inl = cv2.findHomography(pi[near], pj[near], cv2.RANSAC, thr_px)
     n = 0 if inl is None else int(inl.sum())
     if H is None or n < min_inliers:
-        return H0, 0
+        return H0, 0, none
     w, h = size_i
     g = np.float64([[x, y] for x in np.linspace(0, w, 9) for y in np.linspace(0, h, 7)])
     a, b = cv2.perspectiveTransform(g[:, None], H0)[:, 0], cv2.perspectiveTransform(g[:, None], H)[:, 0]
     # compare only where camera i's view lands inside a generous frame around camera j's
     ok = np.isfinite(a).all(1) & (np.abs(a).max(1) < 4 * max(w, h))
     if not ok.any() or np.median(np.linalg.norm(a[ok] - b[ok], axis=1)) > gate_px:
-        return H0, 0
-    return H / H[2, 2], n
+        return H0, 0, none
+    return H / H[2, 2], n, pj[near][inl.ravel() > 0]
 
 
 import threading
@@ -106,6 +108,116 @@ def refine_floor_homography(gi, gj, H0, max_shift_px=40, min_inliers=25):
         return H0, n
     H = Hc @ H0
     return H / H[2, 2], n
+
+
+def _refine_on_surface(gi, gj, H0, region, over, max_shift_px, iters, trace):
+    """refine_floor_direct on one flat patch (the sheet): an affine correction at full scale
+    (a whole homography is poorly fixed by one small patch: ECC diverged to NaN), aligning
+    the edge pictures inside the patch only. Judged by the residual inside the patch."""
+    size = (gj.shape[1], gj.shape[0])
+    judge = over & region
+    if judge.sum() < 400:
+        return H0, dict(ok=False, why="surface too small")
+    r0 = residual_map(gi, gj, H0)[0]
+    med0 = float(np.median(r0[judge]))
+    A = cv2.GaussianBlur(_edges(cv2.warpPerspective(gi, H0, size, flags=cv2.INTER_LINEAR)), (0, 0), 1.0)
+    B = cv2.GaussianBlur(_edges(gj), (0, 0), 1.0)
+    W = np.eye(2, 3, dtype=np.float32)
+    try:
+        _, W = cv2.findTransformECC(B, A, W, cv2.MOTION_AFFINE,
+                                    (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iters, 1e-6),
+                                    judge.astype(np.uint8), 1)
+    except cv2.error as e:
+        return H0, dict(ok=False, why=f"ECC failed: {e.err[:80]}", med0=round(med0, 3))
+    C = np.linalg.inv(np.r_[W, [[0, 0, 1]]].astype(np.float64))     # a(W x) ~ b(x)  ->  correction
+    H = C @ H0
+    H /= H[2, 2]
+    if trace is not None:
+        trace.append((0, 1.0, H))
+    ys, xs = np.nonzero(judge)
+    box = np.float64([[xs.min(), ys.min()], [xs.max(), ys.min()], [xs.max(), ys.max()], [xs.min(), ys.max()]])
+    moved = float(np.linalg.norm(cv2.perspectiveTransform(box[:, None], C)[:, 0] - box, axis=1).max())
+    med = float(np.median(residual_map(gi, gj, H)[0][judge]))
+    info = dict(moved_px=round(moved, 1), med0=round(med0, 3), med=round(med, 3))
+    if moved > max_shift_px or med >= med0:
+        return H0, dict(info, ok=False, why="moved too far" if moved > max_shift_px else "no better")
+    return H, dict(info, ok=True)
+
+
+def _edges(g):
+    """Edge strength of a contrast-normalised picture: smoother to align than raw texture
+    (wider capture range for ECC), and the same from both viewpoints up to scale."""
+    n = _normalise(g)
+    gx, gy = cv2.Sobel(n, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(n, cv2.CV_32F, 0, 1, ksize=3)
+    return np.sqrt(gx * gx + gy * gy)
+
+
+def refine_floor_direct(gi, gj, H0, max_shift_px=40.0, scales=(0.125, 0.25, 0.5), iters=80, floor_tau=0.3,
+                        trace=None, region=None):
+    """Refine the floor mapping H0 (i -> j) by aligning the pictures themselves (direct,
+    dense: no features to match), for views too different for SIFT. ECC on contrast-
+    normalised pictures, coarse to fine, solving for a correcting homography in camera j.
+    After the first pass, pixels that still disagree (things standing up) are masked out
+    and it runs again, so only the floor pulls. Accepted only if the correction moves no
+    corner of the overlap more than max_shift_px (the placements' uncertainty) and the
+    floor then agrees better (lower median residual). Returns (H, info).
+    trace: a list to append (round, scale, H after that level) to, for showing the steps.
+    region: bool mask in camera j of a surface known to be flat on the floor (the sheet):
+    align on that alone, one round, and judge by the residual there. The rest of the
+    picture is then free to disagree: that is what not-floor looks like."""
+    size = (gj.shape[1], gj.shape[0])
+    over = overlap_mask(H0, (gi.shape[1], gi.shape[0]), size)
+    if region is not None:
+        return _refine_on_surface(gi, gj, H0, region, over, max_shift_px, iters, trace)
+    if over.sum() < 0.05 * over.size:
+        return H0, dict(ok=False, why="little overlap")
+    r0, _, _ = residual_map(gi, gj, H0)
+    med0 = float(np.median(r0[over]))
+    B = _edges(gj)
+    A = _edges(cv2.warpPerspective(gi, H0, size, flags=cv2.INTER_LINEAR))
+    C = np.eye(3, dtype=np.float32)                 # correction, in camera j's pixels
+    # floor only from the start: the floor has little texture of its own, so the strongest
+    # edges are the objects' outlines, and an unmasked first pass locks onto them (7 Dec 2026:
+    # it slid 100-250 px to line up the box tops instead of the floor)
+    mask = over & (r0 < floor_tau) if region is None else over & region
+    judge = over if region is None else over & region
+    med0 = float(np.median(r0[judge])) if judge.any() else med0
+    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iters, 1e-5)
+    try:
+        for rnd in range(2):
+            for sc in scales + (1.0,) if (rnd or region is not None) else scales:
+                S = np.diag([sc, sc, 1.0]).astype(np.float32)
+                blur = lambda x: cv2.GaussianBlur(cv2.resize(x, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA),
+                                                  (0, 0), 1.5)
+                a, b = blur(A), blur(B)
+                m = cv2.resize(mask.astype(np.uint8), (a.shape[1], a.shape[0]), interpolation=cv2.INTER_NEAREST)
+                # ECC maps template (b) coords to input (a) coords: a(W x) ~ b(x)
+                W = (S @ np.linalg.inv(C) @ np.linalg.inv(S)).astype(np.float32)
+                _, W = cv2.findTransformECC(b, a, W, cv2.MOTION_HOMOGRAPHY, crit, m, 1)
+                C = np.linalg.inv(np.linalg.inv(S) @ W @ S).astype(np.float32)
+                C /= C[2, 2]
+                if trace is not None:
+                    trace.append((rnd, sc, (C.astype(np.float64) @ H0) / (C @ H0)[2, 2]))
+            if region is not None:
+                break
+            if rnd == 0:            # mask out what isn't floor under this alignment
+                r1, _, _ = residual_map(gi, gj, C @ H0)
+                mask = over & (r1 < floor_tau)
+                if mask.sum() < 0.03 * mask.size:
+                    break
+    except cv2.error as e:
+        return H0, dict(ok=False, why=f"ECC failed: {e.err[:80]}", med0=med0)
+    H = C.astype(np.float64) @ H0
+    H /= H[2, 2]
+    ys, xs = np.nonzero(over)
+    box = np.float64([[xs.min(), ys.min()], [xs.max(), ys.min()], [xs.max(), ys.max()], [xs.min(), ys.max()]])
+    moved = float(np.linalg.norm(cv2.perspectiveTransform(box[:, None], C.astype(np.float64))[:, 0] - box, axis=1).max())
+    r, _, _ = residual_map(gi, gj, H)
+    med = float(np.median(r[judge]))
+    info = dict(moved_px=round(moved, 1), med0=round(med0, 3), med=round(med, 3))
+    if moved > max_shift_px or med >= med0:
+        return H0, dict(info, ok=False, why="moved too far" if moved > max_shift_px else "no better")
+    return H, dict(info, ok=True)
 
 
 def _normalise(g, sigma=6.0):

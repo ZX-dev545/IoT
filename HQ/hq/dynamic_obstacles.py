@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from . import cornerfilters as cf
-from .parallax import floor_from_pairs, floor_homography, refine_floor_homography, residual_map
+from .parallax import floor_from_pairs, floor_homography, refine_floor_direct, refine_floor_homography, residual_map
 from .sparse3d import PointMap, cluster, supported_hulls
 
 
@@ -69,9 +69,25 @@ def _pairs(cand, keep):
     the pair count also cut p1 when the counts matched, and crashed: 6 Dec 2026)."""
     return {k: (v[keep] if k in ("i", "j", "X") else v) for k, v in cand.items()}
 
+def _floor_between(floor, a, b, frac=0.2, step_px=3):
+    """Whether the picture shows floor along the line a-b (more than frac of its samples):
+    then the two points can't be one solid object. Unknown (off-picture) says nothing."""
+    if np.isnan(a).any() or np.isnan(b).any():
+        return False
+    n = max(int(np.linalg.norm(b - a) / step_px), 2)
+    q = np.round(a + (b - a) * np.linspace(0, 1, n)[:, None]).astype(int)
+    q[:, 0] = np.clip(q[:, 0], 0, floor.shape[1] - 1)
+    q[:, 1] = np.clip(q[:, 1], 0, floor.shape[0] - 1)
+    return floor[q[:, 1], q[:, 0]].mean() > frac
+
+
 class DynamicObstacles:
     def __init__(self, lo, hi, cell=0.02, min_hits=2, max_age_s=20.0, floor_penalty=2,
-                 floor_tau=0.08, search_dilate=31, refine=True):
+                 floor_tau=0.08, search_dilate=31, refine=True, direct_align=False,
+                 surface_align=True):
+        self.direct_align = direct_align
+        self.surface_align = surface_align
+        self._joins = {}             # frozenset of two map-cell keys -> last time seen joined
         self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
         self.map = PointMap(cell=cell, min_hits=min_hits, max_age_s=max_age_s,
                             floor_penalty=floor_penalty)
@@ -81,6 +97,7 @@ class DynamicObstacles:
         self._H = {}                 # (pose version, i, j, pairs tag) -> floor homography i -> j
         self._fit_n = {}             # same key -> floor points the mapping was fitted on (0: poses only)
         self.plane_fit = {}
+        self.align_info = {}
         self.last = {}
         self.cams = ()
         self.robot_free = []         # (t, "box" | "cone", params): space the robot proved empty
@@ -174,12 +191,29 @@ class DynamicObstacles:
             if len(self._H) > 16:
                 self._H, self._fit_n = {}, {}
             H = floor_homography(ci, cj)
-            n = 0
+            n, inl = 0, np.zeros((0, 2))
             if pairs is not None:
-                H, n = floor_from_pairs(H, pairs[0], pairs[1], (gi.shape[1], gi.shape[0]), gate_px)
+                H, n, inl = floor_from_pairs(H, pairs[0], pairs[1], (gi.shape[1], gi.shape[0]), gate_px)
             self._fit_n[key] = n
             if self.refine:
                 H, _ = refine_floor_homography(gi, gj, H)
+            if n and self.surface_align:
+                # Align the pictures directly on the flat surface the fitted pairs lie on (in
+                # practice the sheet: 65 of ~67 inliers). Only that surface has to agree; the
+                # rest of the picture disagreeing is what not-floor looks like.
+                region = np.zeros(gj.shape, np.uint8)
+                cv2.fillConvexPoly(region, cv2.convexHull(np.round(inl).astype(np.int32)), 1)
+                region = cv2.dilate(region, np.ones((9, 9), np.uint8)) > 0
+                H, info = refine_floor_direct(gi, gj, H, max_shift_px=15.0, region=region)
+                self.align_info[key[1:3]] = info
+            elif self.direct_align:
+                # Align the pictures directly (dense ECC): within a few px of the pair fit, or
+                # within the pose uncertainty if there was none. OFF by default: on the 7 Dec
+                # course (cameras facing each other) it drifted 116-711 px from the pair fit
+                # with the floor agreeing worse every time (residual 0.146 -> 0.165), and from
+                # the poses alone converged in 1 frame of 6 (narrative section 30).
+                H, info = refine_floor_direct(gi, gj, H, max_shift_px=15.0 if n else gate_px)
+                self.align_info[key[1:3]] = info
             self._H[key] = H
         self.plane_fit[key[1:3]] = self._fit_n.get(key, 0)
         return self._H[key]
@@ -340,6 +374,101 @@ class DynamicObstacles:
                     unseen_frac=float(unseen.sum() / cols),
                     robot_only_frac=float(robot_only.sum() / cols), robot_marks=len(self.robot_free))
 
-    def obstacles(self, t, link=0.08, min_pts=3):
-        """(verts, faces) per obstacle: hull of its points plus their floor footprint."""
-        return supported_hulls(cluster(self.points(t), link=link, min_pts=min_pts))
+    def obstacles(self, t, link=0.08, min_pts=1, post_m=0.03, grow_px=7):
+        """(verts, faces) per obstacle: hull of its points, each widened to a post of post_m,
+        plus their floor footprint.
+
+        Which points are one obstacle: the pictures say so. Two points are joined if both
+        cameras see them in the same connected patch of "not floor" (the floor check's
+        standing mask, grown by grow_px), or if they are within `link` of each other. Joining
+        by distance alone (8 cm chains, 3+ points) left every real obstacle as loose points:
+        a box's corners are 20-30 cm apart and a cylinder gives one or two (7 Dec 2026).
+        A lone point is still something standing: it becomes a thin post."""
+        P = self.points(t)
+        if len(P) == 0:
+            return []
+        keys = [k for k, c in self.map.cells.items() if c[1] >= self.map.min_hits]   # same order as P
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        from scipy.spatial import cKDTree
+        n = len(P)
+        pairs = [tuple(q) for q in cKDTree(P).query_pairs(link, output_type="ndarray")]
+        standing = self.last.get("not_floor") if self.last else None
+        floors = self.last.get("floors") if self.last else None
+        if standing is not None and floors is not None and self.cams is not None:
+            labs, uvs = [], []
+            for cam, m in zip(self.cams, standing):
+                k = cv2.dilate(m.astype(np.uint8), np.ones((grow_px, grow_px), np.uint8))
+                _, lab = cv2.connectedComponents(k)
+                uv, z = cam.project(P)
+                u, v = np.round(uv).astype(int).T
+                ok = (z > 0) & (u >= 0) & (v >= 0) & (u < m.shape[1]) & (v < m.shape[0])
+                L = np.zeros(n, int)
+                L[ok] = lab[v[ok], u[ok]]
+                labs.append(L)
+                uvs.append(np.where(ok[:, None], uv, np.nan))
+            # one camera sees the two in one patch ...
+            some = np.zeros((n, n), bool)
+            for L in labs:
+                some |= (L[:, None] == L[None, :]) & (L[:, None] > 0)
+            # ... and neither camera sees floor between them (his word against hers)
+            for a, b in zip(*np.nonzero(np.triu(some, 1))):
+                if not any(_floor_between(f, uv[a], uv[b]) for f, uv in zip(floors, uvs)):
+                    pairs.append((a, b))
+                    self._joins[frozenset((keys[a], keys[b]))] = t
+        # joins seen in earlier ticks hold as long as points do (the patches flicker per tick)
+        self._joins = {j: tj for j, tj in self._joins.items() if t - tj <= self.map.max_age_s}
+        where = {k: i for i, k in enumerate(keys)}
+        for j in self._joins:
+            a, b = tuple(j)
+            if a in where and b in where:
+                pairs.append((where[a], where[b]))
+        r = post_m / 2
+        sq = np.array([[r, r, 0], [r, -r, 0], [-r, r, 0], [-r, -r, 0]])
+        posts = lambda idx: (P[idx][:, None, :] + sq[None]).reshape(-1, 3)
+
+        def groups_of(idx, prs):
+            """Connected groups of the points idx under the pairs prs (global indices)."""
+            pos = {g: i for i, g in enumerate(idx)}
+            e = [(pos[a], pos[b]) for a, b in prs if a in pos and b in pos]
+            A = coo_matrix((np.ones(len(e)), tuple(np.array(e).T)), shape=(len(idx),) * 2) if e                 else coo_matrix((len(idx),) * 2)
+            _, lab = connected_components(A, directed=False)
+            return [np.asarray(idx)[lab == k] for k in range(lab.max() + 1)]
+
+        out = []
+        for g in groups_of(list(range(n)), pairs):
+            # A solid can't have floor seen through it: if the group's hull covers floor the
+            # cameras see, it joined separate things (the wall-floor strip is one long patch
+            # and chains everything along a wall). Split it by shorter joins, then into posts.
+            todo = [(g, 0.3), ]
+            while todo:
+                idx, max_len = todo.pop()
+                if len(idx) < min_pts:
+                    continue
+                h = supported_hulls([posts(idx)])
+                if not h or len(idx) == 1 or not self._seen_through(h[0][0]):
+                    out += h
+                elif max_len is None:
+                    out += supported_hulls([posts([k]) for k in idx])
+                else:
+                    short = [(a, b) for a, b in pairs if np.linalg.norm(P[a] - P[b]) < max_len]
+                    todo += [(sub, max_len / 2 if max_len > 0.08 else None)
+                             for sub in groups_of(idx, short)]
+        return out
+
+    def _seen_through(self, V, frac=0.15):
+        """Whether more than frac of a hull's outline in either picture is floor that picture
+        shows (floor evidence of the last tick)."""
+        floors = self.last.get("floors") if self.last else None
+        if floors is None or self.cams is None:
+            return False
+        for cam, f in zip(self.cams, floors):
+            uv, z = cam.project(V)
+            if (z <= 0).any():
+                continue
+            m = np.zeros(f.shape, np.uint8)
+            cv2.fillConvexPoly(m, cv2.convexHull(np.round(uv).astype(np.int32)), 1)
+            area = m.sum()
+            if area > 0 and (f & (m > 0)).sum() > frac * area:
+                return True
+        return False
