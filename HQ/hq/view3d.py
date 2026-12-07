@@ -47,7 +47,7 @@ class View3D:
         return R, -R @ eye
 
     def render(self, lo, hi, ground=None, ground_res=None, points=(), meshes=(), robot=None,
-               body=None, cams=(), beam=None, goal=None, lines=()):
+               body=None, cams=(), beam=None, goal=None, lines=(), tof_cells=(), changes=()):
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         target = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, 0.0])
         if self.dist is None:
@@ -132,6 +132,21 @@ class View3D:
             line(beam[0], beam[1], (89, 122, 255), 2)
         if goal is not None:
             line((goal[0], goal[1], 0), (goal[0], goal[1], 0.25), (216, 79, 255), 2)
+        # the ToF sensor's wall cells: a post from the floor to the beam's height, brighter =
+        # more certain; this tick's ToF hits bright white-tipped
+        if tof_cells:
+            from .provenance import TOF_WALL, bgr
+            wall = np.array(bgr(TOF_WALL), float)
+            for x, y, z, p, h_, m_ in tof_cells:
+                if p > 0.5:
+                    f = float(np.clip((p - 0.5) * 2, 0.25, 1.0))
+                    line((x, y, 0.0), (x, y, z), tuple(int(c) for c in wall * f), 2)
+        for c in changes or ():
+            if c["key"] == "tof_hit":
+                for x, y, z in c["pts"]:
+                    uv_, z_ = proj([(x, y, z)])
+                    if z_[0] > 0.05:
+                        cv2.circle(img, tuple(np.int32(uv_[0])), 2, (230, 240, 255), -1, cv2.LINE_AA)
         # corner points, far first, with uncertainty ring
         if len(points):
             P = np.asarray(points, float)

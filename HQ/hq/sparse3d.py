@@ -129,9 +129,14 @@ class PointMap:
         self.min_hits, self.max_age_s = min_hits, max_age_s
         self.floor_penalty, self.max_score = floor_penalty, max_score
         self.cells = {}          # key -> [sum_xyz (3,), hits, last_seen, score]
+        self.events = None       # a list to note every change in: (method, position)
 
     def clear(self):
         self.cells = {}
+
+    def _event(self, kind, x):
+        if self.events is not None:
+            self.events.append((kind, np.asarray(x, float).copy()))
 
     def add(self, X, t):
         for x in np.asarray(X):
@@ -139,11 +144,13 @@ class PointMap:
             c = self.cells.get(k)
             if c is None:
                 self.cells[k] = [x.copy(), 1, t, 1]
+                self._event("cam_new", x)
             else:
                 c[0] += x
                 c[1] += 1
                 c[2] = t
                 c[3] = min(c[3] + 1, self.max_score)
+                self._event("cam_again", c[0] / c[1])
 
     def carve(self, cams, floor_masks, robot_masks=None, margin_px=3):
         """Free-space clearing: a stored point that projects onto a pixel seen as floor is gone.
@@ -153,6 +160,7 @@ class PointMap:
             return
         keys = list(self.cells)
         P = np.array([self.cells[k][0] / self.cells[k][1] for k in keys])
+        seen = np.zeros(len(keys), bool)          # some camera saw floor through it
         for k_cam, (cam, fm) in enumerate(zip(cams, floor_masks)):
             if fm is None:
                 continue
@@ -165,16 +173,21 @@ class PointMap:
             hit[vis] = fm[v[vis], u[vis]]
             if robot_masks is not None and robot_masks[k_cam] is not None:
                 hit[vis] &= ~(robot_masks[k_cam][v[vis], u[vis]] > 0)
-            for key, h_ in zip(keys, hit):
+            for n_, (key, h_) in enumerate(zip(keys, hit)):
                 if h_:
                     self.cells[key][3] -= self.floor_penalty
-        for key in keys:
+                    seen[n_] = True
+        for key, p, s_ in zip(keys, P, seen):
             if self.cells[key][3] <= 0:
                 del self.cells[key]
+                self._event("cam_removed", p)
+            elif s_:
+                self._event("cam_seen_through", p)
 
     def stable(self, t):
         for key in [k for k, c in self.cells.items() if t - c[2] > self.max_age_s]:
-            del self.cells[key]
+            c = self.cells.pop(key)
+            self._event("aged", c[0] / c[1])
         pts = [c[0] / c[1] for c in self.cells.values() if c[1] >= self.min_hits]
         return np.array(pts) if pts else np.zeros((0, 3))
 

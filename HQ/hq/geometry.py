@@ -127,3 +127,23 @@ def triangulate_segment(c1, s1, c2, s2, min_plane_angle_deg=12.0):
         if ok and (best is None or err < best[0]):
             best = (err, X)
     return None if best is None else (best[1][0], best[1][1])
+
+
+def wide_blur(img, sigma):
+    """cv2.GaussianBlur(img, (0, 0), sigma), computed on a reduced copy when the kernel is wide.
+
+    A blur by tens of pixels (pose uncertainty in pixels, 7 Dec 2026: 69 px) leaves nothing
+    finer than a few pixels, so shrinking by f ~ sigma/8 first loses next to nothing; the
+    shrink's own box average (variance f^2/12) is taken off the blur, and the picture is
+    padded to whole blocks so the scales line up. On 800x600 at 69 px: 80 ms to 1-3 ms,
+    within 0.03 of the full blur (0.01 away from the edges); the live loop had spent about
+    18 s in 90 on these blurs."""
+    f = int(sigma // 8)
+    if f < 2:
+        return cv2.GaussianBlur(img, (0, 0), sigma)
+    h, w = img.shape[:2]
+    sw, sh = -(-w // f), -(-h // f)
+    pad = cv2.copyMakeBorder(img, 0, sh * f - h, 0, sw * f - w, cv2.BORDER_REFLECT_101)
+    small = cv2.resize(pad, (sw, sh), interpolation=cv2.INTER_AREA)
+    small = cv2.GaussianBlur(small, (0, 0), np.sqrt(max(sigma ** 2 - f ** 2 / 12.0, 1.0)) / f)
+    return cv2.resize(small, (sw * f, sh * f), interpolation=cv2.INTER_LINEAR)[:h, :w]

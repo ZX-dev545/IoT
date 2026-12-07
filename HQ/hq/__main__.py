@@ -39,7 +39,10 @@ def main():
     sub.add_parser("view")
     sub.add_parser("background")
     p = sub.add_parser("run"); p.add_argument("--debug", action="store_true")
-    p.add_argument("--no-windows", action="store_true", help="no camera/floor windows (viewer only)")
+    p.add_argument("--windows", action="store_true",
+                   help="also open HQ's OpenCV windows (camera pictures, map, 3D); they are drawn by the "
+                        "processing loop and slow it down. The dashboard in the browser is the main view")
+    p.add_argument("--no-windows", action="store_true", help=argparse.SUPPRESS)   # the default now
     p.add_argument("--fixed", action="store_true", help="use the saved extrinsics instead of live registration")
     p.add_argument("--record", action="store_true", help="save frames and scene data to recordings/")
     p.add_argument("--hull", action="store_true",
@@ -49,6 +52,7 @@ def main():
     p.add_argument("--speed", type=float, default=1.0, help="times faster than the run (default 1)")
     p.add_argument("--start", type=float, default=0.0, metavar="MIN", help="start this many minutes in")
     p.add_argument("--poses", metavar="JSON", help="camera poses (R, t, sigma per camera) instead of live registration")
+    p.add_argument("--windows", action="store_true", help="also open HQ's OpenCV windows (slower)")
     p = sub.add_parser("video"); p.add_argument("dir", nargs="?", help="a recordings/ folder (default: latest)")
     p.add_argument("--fps", type=float); p.add_argument("--raw", action="store_true", help="plain frames, no mask overlay")
     sub.add_parser("drive")
@@ -84,12 +88,12 @@ def main():
         background(cfg)
     elif a.cmd == "run":
         from .app import run
-        run(cfg, debug=a.debug, fixed=a.fixed, record=a.record, hull=a.hull, windows=not a.no_windows)
+        run(cfg, debug=a.debug, fixed=a.fixed, record=a.record, hull=a.hull, windows=a.windows and not a.no_windows)
     elif a.cmd == "replay":
         from .app import run
         from .replay import latest_recording
         run(cfg, replay=a.dir or latest_recording(cfg["root"]), speed=a.speed, start_s=60 * a.start,
-            poses=a.poses)
+            poses=a.poses, windows=a.windows)
     elif a.cmd == "video":
         from .record import make_video, latest_recording
         make_video(a.dir or latest_recording(cfg["root"]), fps=a.fps, kind="raw" if a.raw else "dbg")

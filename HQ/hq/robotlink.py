@@ -12,6 +12,7 @@ Each drive command has its own time limit, so the robot stops by itself if
 commands stop arriving. Send a fresh one more often than its `ms`.
 """
 import socket
+import threading
 import time
 from dataclasses import dataclass
 
@@ -51,6 +52,11 @@ class RobotLink:
         self.sock.settimeout(timeout)
         self.seq = int(time.time() * 1000) % 1_000_000   # fresh start, so the robot accepts it
         self.last = None                                  # most recent Ack
+        self.last_t = None                                # when it came
+        self.sent = self.lost = 0                         # commands sent / with no reply
+        # One command at a time: the loop drives, the dashboard's stop button and the link
+        # watch (watch()) run on other threads, and each must get its own reply.
+        self.lock = threading.Lock()
 
     @staticmethod
     def from_config(cfg):
@@ -60,7 +66,12 @@ class RobotLink:
         return RobotLink(r["host"], r.get("cmd_port", 5006))
 
     def _send(self, text, wait=True):
+        with self.lock:
+            return self._send_locked(text, wait)
+
+    def _send_locked(self, text, wait=True):
         self.seq += 1
+        self.sent += 1
         seq = self.seq
         t0 = time.time()
         self.sock.sendto(f"{text[0]} {seq}{text[1:]}".encode(), self.addr)
@@ -70,11 +81,13 @@ class RobotLink:
             try:
                 data, _ = self.sock.recvfrom(128)
             except (socket.timeout, ConnectionResetError):   # Windows: ICMP unreachable -> reset
+                self.lost += 1
                 return None
             parts = data.decode(errors="replace").split()
             if len(parts) == 6 and parts[0] == "A" and int(parts[1]) == seq:
                 self.last = Ack(seq, int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5]),
                                 (time.time() - t0) * 1000)
+                self.last_t = time.time()
                 return self.last
             # else: a late reply to an earlier command; keep waiting for ours
 
@@ -93,6 +106,32 @@ class RobotLink:
 
     def ping(self):
         return self._send("P")
+
+    def watch(self, every_s=2.0):
+        """Ping the robot in the background whenever nothing else has reached it for every_s,
+        so a robot that has gone quiet (flat battery, out of Wi-Fi) shows as such at once,
+        not at the next drive command. Daemon thread; returns it."""
+        def run():
+            while True:
+                time.sleep(every_s / 2)
+                if self.last_t is None or time.time() - self.last_t > every_s:
+                    try:
+                        self.ping()
+                    except OSError:
+                        pass
+        th = threading.Thread(target=run, daemon=True, name="robot-watch")
+        th.start()
+        return th
+
+    def status(self):
+        """For the dashboard: the last reply and how long ago."""
+        a = self.last
+        return dict(host=self.addr[0], age_s=None if self.last_t is None else round(time.time() - self.last_t, 1),
+                    rtt_ms=None if a is None else round(a.rtt_ms), sent=self.sent, lost=self.lost,
+                    uptime_s=None if a is None else round(a.uptime_ms / 1000),
+                    tof_mm=None if a is None or not a.tof else a.tof_mm,
+                    flags=[] if a is None else [n for n, on in (("motors", a.motors), ("blocked", a.blocked),
+                                                                 ("refused", a.refused), ("tof", a.tof)) if on])
 
     def diag(self, timeout=2.0):
         """Ask the robot to retry its ToF sensor and scan the I2C bus.

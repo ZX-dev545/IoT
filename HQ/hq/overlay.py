@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from .edges import match_and_triangulate, side_colours
+from .geometry import wide_blur
 
 # 12 well-separated BGR colours; number n uses PALETTE[n % 12]
 PALETTE = [(60, 60, 255), (0, 200, 255), (60, 220, 60), (255, 160, 40), (255, 60, 255), (0, 255, 255),
@@ -223,7 +224,7 @@ def extend_with_other(v, scale, cam, others, margin=0.35, max_m=6.0):
         ok = ok_k & (z_j > 0.05) & (inside > 0) & (np.linalg.norm(Xf - oc.centre[:2], axis=-1) < max_m)
         s = float(min(max(sig_px * scale, 0.0), 20.0))
         if s > 0.7:
-            warped = cv2.GaussianBlur(warped, (0, 0), s)
+            warped = wide_blur(warped, s)
         fill = (warped.astype(np.float32) * 0.75).astype(np.uint8)
         canvas[ok] = fill[ok]
         # the other camera's field of view, outlined (its picture's border, on the floor)

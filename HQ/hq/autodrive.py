@@ -49,7 +49,19 @@ class AutoDrive:
         if self.goal is None and self.link is not None:
             self.link.stop()
 
-    def step(self, robot, frame_t, plan, tol_m, tof_mm=None):
+    def _clear(self, pos, yaw, near, sweep_m, back_m=0.12):
+        """Whether turning on the spot is safe (no obstacle within sweep_m of the robot's
+        centre) and whether backing off is (none in the strip behind, back_m deep)."""
+        if near is None or not len(near):
+            return True, True
+        d = np.asarray(near, float)[:, :2] - pos
+        turn_ok = bool((np.linalg.norm(d, axis=1) > sweep_m).all())
+        fwd = np.array([np.cos(yaw), np.sin(yaw)])
+        along, across = d @ fwd, d @ np.array([-fwd[1], fwd[0]])
+        behind = (along < 0) & (along > -(sweep_m + back_m)) & (np.abs(across) < sweep_m)
+        return turn_ok, not behind.any()
+
+    def step(self, robot, frame_t, plan, tol_m, tof_mm=None, near=None, sweep_m=0.18):
         """One loop tick. robot: dict(pos, yaw) or None; frame_t: time the robot pose's
         pictures were taken; plan: planner.plan() result or None; tol_m: how close counts
         as arrived (one map cell)."""
@@ -79,6 +91,20 @@ class AutoDrive:
         target = path[k]
         err = (np.arctan2(*(target - pos)[::-1]) - yaw + np.pi) % (2 * np.pi) - np.pi
         if abs(err) > self.turn:
+            # Turning on the spot sweeps a circle (the body's half-diagonal and the marker
+            # card): with anything inside it, back off first (7 Dec 2026: turning 10 cm from
+            # the long box shoved it round). near: obstacle points (map, footprints, ToF hits).
+            turn_ok, back_ok = self._clear(pos, yaw, near, sweep_m)
+            if not turn_ok:
+                if not back_ok:
+                    self.link.stop()
+                    self.status = "boxed in: no room to turn or back off; stopped"
+                    return
+                ack = self.link.drive(-self.speed, -self.speed, ms=int(1000 * self.burst_s))
+                self.last_ack, self.busy_until = ack, time.time() + self.burst_s
+                self.bursts = [b for b in self.bursts if b[1] > now - 10] + [(now, self.busy_until)]
+                self.status = "backing off: too close to something to turn here"
+                return
             s = self.speed * np.sign(err)                # + = turn left (anticlockwise)
             ack, dur, what = self.link.drive(-s, s, ms=int(1000 * self.turn_s)), self.turn_s, "turning"
         elif tof_mm is not None and tof_mm < self.clearance_mm:

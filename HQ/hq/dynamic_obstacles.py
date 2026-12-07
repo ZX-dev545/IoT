@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 
 from . import cornerfilters as cf
+from .geometry import wide_blur
 from .parallax import floor_from_pairs, floor_homography, refine_floor_direct, refine_floor_homography, residual_map
 from .sparse3d import PointMap, cluster, supported_hulls
 
@@ -91,6 +92,8 @@ class DynamicObstacles:
         self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
         self.map = PointMap(cell=cell, min_hits=min_hits, max_age_s=max_age_s,
                             floor_penalty=floor_penalty)
+        self.map.events = []         # every change, by the method that made it (take_changes)
+        self.shape_tags = []         # per obstacle from obstacles(): how its points were joined
         self.floor_tau = floor_tau
         self.dil = np.ones((search_dilate, search_dilate), np.uint8)
         self.refine = refine
@@ -101,9 +104,13 @@ class DynamicObstacles:
         self.last = {}
         self.cams = ()
         self.robot_free = []         # (t, "box" | "cone", params): space the robot proved empty
+        self.fit_log = []            # one entry per floor-mapping fit: what each method gave
+        self.fit_views = {}          # (i, j) -> {method: png}: camera j's floor / standing layer
+        self.fit_floor = {}          # (i, j) -> {method: RGBA}: the same laid on the floor, seen from above
 
     def reset(self):
         self.map.clear()
+        self.map.events = []
         self._H = {}
         self.last = {}
         self.cams = ()
@@ -112,11 +119,21 @@ class DynamicObstacles:
     def set_region(self, lo, hi):
         self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
 
-    def add_tof_hit(self, t, X):
-        """Where a time-of-flight reading ended there is something (the beam is pitched up,
-        so it doesn't end on the floor). Goes into the map like a matched corner: it needs
-        min_hits readings in the same cell to count, and fades if not seen again."""
-        self.map.add(np.atleast_2d(np.asarray(X, float)), t)
+    # (Time-of-flight hits are not camera corners: they have their own map, tofmap.py. Put
+    # in here they needed two hits in one 2 cm cell, faded in 20 s and were deleted by any
+    # camera seeing floor through them, so no wall ever built up: 7 Dec 2026.)
+
+    def take_changes(self):
+        """The changes since the last call, by method: {method: [(x, y, z), ...]}.
+        cam_new / cam_again: a corner matched in both views (a new point / an old one firmer);
+        cam_seen_through / cam_removed: a camera sees floor through a point (weaker / gone);
+        body / tof_beam: the robot's body or its time-of-flight beam passed through a point;
+        aged: a point not matched for max_age_s."""
+        out = {}
+        for kind, x in self.map.events:
+            out.setdefault(kind, []).append(x)
+        self.map.events = []
+        return out
 
     # --- free space from the robot itself ---------------------------------------------------
     # The cameras only prove space empty where they see textured floor through it. The robot
@@ -133,7 +150,7 @@ class DynamicObstacles:
         if p[2] <= 0 or p[3] <= 0:
             return False
         self.robot_free.append((t, "box", p))
-        self._clear_points(lambda P: in_box(P, *p))
+        self._clear_points(lambda P: in_box(P, *p), "body")
         return True
 
     def add_tof_cone(self, t, apex, axis, length, half_angle_rad, sigma_m=0.0):
@@ -144,19 +161,20 @@ class DynamicObstacles:
         if length - sigma_m < 0.05:
             return False
         self.robot_free.append((t, "cone", p))
-        self._clear_points(lambda P: in_cone(P, *p))
+        self._clear_points(lambda P: in_cone(P, *p), "tof_beam")
         return True
 
-    def _clear_points(self, inside):
+    def _clear_points(self, inside, kind):
         if not self.map.cells:
             return
         keys = list(self.map.cells)
         P = np.array([self.map.cells[k][0] / self.map.cells[k][1] for k in keys])
-        for k, hit in zip(keys, inside(P)):
+        for k, p, hit in zip(keys, P, inside(P)):
             if hit:
                 del self.map.cells[k]
+                self.map.events.append((kind, p))
 
-    def _robot_free_into(self, free, xs, ys, zs, t, pad):
+    def _robot_free_into(self, free, xs, ys, zs, t, pad, kinds=("box", "cone")):
         """Mark (in the (nx, ny, nz) array free) the cells that lie wholly (pad = half a cell)
         inside space the robot proved empty within the last max_age_s. Each box or cone only
         tests the cells inside its own bounding box."""
@@ -164,6 +182,8 @@ class DynamicObstacles:
             self.robot_free = [e for e in self.robot_free if t - e[0] <= self.map.max_age_s]
         cell = xs[1] - xs[0] if len(xs) > 1 else 2 * pad
         for _, kind, p in self.robot_free:
+            if kind not in kinds:
+                continue
             if kind == "box":
                 xy, yaw, hl, hw, h = p
                 r = np.hypot(hl, hw)
@@ -187,16 +207,48 @@ class DynamicObstacles:
             free[i0:i1, j0:j1, :k1] |= inside.reshape(i1 - i0, j1 - j0, k1)
 
     def _floor_h(self, ci, cj, gi, gj, key, pairs=None, gate_px=0.0):
+        """The floor mapping camera i -> j, refitted once per placement (key). Each method's
+        result is logged with how well the floor then agrees (median residual over the
+        overlap, 0 = identical), so the dashboard can compare them (fit_log)."""
         if key not in self._H:
             if len(self._H) > 16:
                 self._H, self._fit_n = {}, {}
+            views, floor_views = {}, {}
+
+            def agree(H_, method=None):      # median floor residual over the overlap
+                res_, over_, _ = residual_map(gi, gj, H_)
+                if not over_.any():
+                    return None
+                if method is not None:       # what this mapping calls floor and standing, as a picture
+                    views[method] = self._fit_view(gj, res_, over_)
+                    floor_views[method] = self._fit_floor(cj, res_, over_)
+                return round(float(np.median(res_[over_])), 3)
             H = floor_homography(ci, cj)
+            log = dict(pair=[int(key[1]), int(key[2])], pose=dict(res=agree(H, "pose")))
             n, inl = 0, np.zeros((0, 2))
             if pairs is not None:
-                H, n, inl = floor_from_pairs(H, pairs[0], pairs[1], (gi.shape[1], gi.shape[0]), gate_px)
+                why = {}
+                H2, n, inl = floor_from_pairs(H, pairs[0], pairs[1], (gi.shape[1], gi.shape[0]), gate_px, info=why,
+                                             size_j=(gj.shape[1], gj.shape[0]))
+                log["pairs"] = dict(why, inliers=int(n), offered=int(len(pairs[0])), used=bool(n))
+                if n:
+                    H = H2
+                    log["pairs"]["res"] = agree(H, "pairs")
             self._fit_n[key] = n
             if self.refine:
-                H, _ = refine_floor_homography(gi, gj, H)
+                # kept only if the floor then agrees better: after the pair fit it often made
+                # it worse (7 Dec 2026, 05:18 run: 0.114 -> 0.134), and the direct alignment
+                # then started from the worse mapping
+                H2, ns = refine_floor_homography(gi, gj, H)
+                log["sift"] = dict(inliers=int(ns), used=False)
+                if H2 is not H:
+                    before, after = agree(H), agree(H2, "sift")
+                    log["sift"]["res"] = after
+                    if after is not None and (before is None or after < before):
+                        H = H2
+                        log["sift"]["used"] = True
+                    else:
+                        log["sift"]["why"] = "no better"
             if n and self.surface_align:
                 # Align the pictures directly on the flat surface the fitted pairs lie on (in
                 # practice the sheet: 65 of ~67 inliers). Only that surface has to agree; the
@@ -206,6 +258,9 @@ class DynamicObstacles:
                 region = cv2.dilate(region, np.ones((9, 9), np.uint8)) > 0
                 H, info = refine_floor_direct(gi, gj, H, max_shift_px=15.0, region=region)
                 self.align_info[key[1:3]] = info
+                log["direct"] = dict(info, used=bool(info.get("ok")))
+                if info.get("ok"):
+                    log["direct"]["res"] = agree(H, "direct")
             elif self.direct_align:
                 # Align the pictures directly (dense ECC): within a few px of the pair fit, or
                 # within the pose uncertainty if there was none. OFF by default: on the 7 Dec
@@ -214,6 +269,16 @@ class DynamicObstacles:
                 # the poses alone converged in 1 frame of 6 (narrative section 30).
                 H, info = refine_floor_direct(gi, gj, H, max_shift_px=15.0 if n else gate_px)
                 self.align_info[key[1:3]] = info
+                log["direct"] = dict(info, used=bool(info.get("ok")))
+            log["final_res"] = agree(H)
+            for m_, (_png, fl, st_) in views.items():
+                if m_ in log:
+                    log[m_].update(floor=fl, standing=st_)
+            log["kept"] = next((m_ for m_ in ("direct", "sift", "pairs") if (log.get(m_) or {}).get("used")), "pose")
+            self.fit_views[(int(key[1]), int(key[2]))] = {m_: v[0] for m_, v in views.items()}
+            self.fit_floor[(int(key[1]), int(key[2]))] = floor_views
+            floor_views["kept"] = floor_views.get(log["kept"])   # the one the map used
+            self.fit_log.append(log)
             self._H[key] = H
         self.plane_fit[key[1:3]] = self._fit_n.get(key, 0)
         return self._H[key]
@@ -266,20 +331,28 @@ class DynamicObstacles:
             if sg_px > max(floor.shape):                 # so uncertain that nothing is known
                 floor = np.zeros_like(floor)
             elif sg_px > 0.5:
-                floor = cv2.GaussianBlur(floor.astype(np.float32), (0, 0), sg_px) > 0.5
+                floor = wide_blur(floor.astype(np.float32), sg_px) > 0.5
             masks.append(search)
             floors.append(floor)
         cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi, epi_px=epi_px)
+        counts = [int(len(cand["X"]))]                   # survivors of each filter, for the dashboard
         keep = cf.floor_filter(cand, res1, res2)
+        counts.append(int(keep.sum()))
         if segs is None:
             segs = (cf.segments(g1), cf.segments(g2))
         if keep.any():
             e = cf.edge_filter(_pairs(cand, keep), c1, c2, segs[0], segs[1])
             keep[np.nonzero(keep)[0][~e]] = False
+        counts.append(int(keep.sum()))
         if keep.any():
             ncc = np.full(len(keep), -1.0)
             ncc[keep] = cf.ncc_scores(_pairs(cand, keep), c1, c2, g1, g2, res2)
+            counts.append(int((keep & (ncc > 0.6)).sum()))
             keep = cf.mutual_best(cand, ncc, keep & (ncc > 0.6))
+        else:
+            counts.append(0)
+        counts.append(int(keep.sum()))
+        self.filter_counts = counts
         X = cand["X"][keep]
         self.map.add(X, t)
         self.map.carve([c1, c2], floors)
@@ -359,16 +432,20 @@ class DynamicObstacles:
             ok = (z > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
             free[ok] |= fm[v[ok], u[ok]]
         from_cams = free.reshape(n)
-        free = from_cams.copy()
-        self._robot_free_into(free, xs, ys, zs, t, cell / 2)
+        by_body, by_beam = np.zeros(n, bool), np.zeros(n, bool)
+        self._robot_free_into(by_body, xs, ys, zs, t, cell / 2, ("box",))
+        self._robot_free_into(by_beam, xs, ys, zs, t, cell / 2, ("cone",))
+        free = from_cams | by_body | by_beam
         robot_only = free.any(2) & ~from_cams.any(2)
+        # which methods proved each column (partly) empty: 1 cameras' floor, 2 robot body, 4 ToF beam
+        src = from_cams.any(2) * 1 + by_body.any(2) * 2 + by_beam.any(2) * 4
         unknown = ~free
         stack = np.cumprod(unknown, axis=2)                    # unknown cells standing on the floor
         unknown_h = stack.sum(2) * cell
         unseen = ~free.any(2)
         cols = n[0] * n[1]
         return dict(lo=lo.tolist(), cell=cell, nx=int(n[0]), ny=int(n[1]), nz=int(n[2]),
-                    unknown_h=unknown_h, unseen=unseen,
+                    unknown_h=unknown_h, unseen=unseen, src=src,
                     free_frac=float((unknown_h == 0).sum() / cols),
                     unknown_frac=float(((unknown_h > 0) & ~unseen).sum() / cols),
                     unseen_frac=float(unseen.sum() / cols),
@@ -385,6 +462,7 @@ class DynamicObstacles:
         a box's corners are 20-30 cm apart and a cylinder gives one or two (7 Dec 2026).
         A lone point is still something standing: it becomes a thin post."""
         P = self.points(t)
+        self.shape_tags = []
         if len(P) == 0:
             return []
         keys = [k for k, c in self.map.cells.items() if c[1] >= self.map.min_hits]   # same order as P
@@ -393,6 +471,7 @@ class DynamicObstacles:
         from scipy.spatial import cKDTree
         n = len(P)
         pairs = [tuple(q) for q in cKDTree(P).query_pairs(link, output_type="ndarray")]
+        by_picture = set()           # pairs joined because the pictures show one patch
         standing = self.last.get("not_floor") if self.last else None
         floors = self.last.get("floors") if self.last else None
         if standing is not None and floors is not None and self.cams is not None:
@@ -415,6 +494,7 @@ class DynamicObstacles:
             for a, b in zip(*np.nonzero(np.triu(some, 1))):
                 if not any(_floor_between(f, uv[a], uv[b]) for f, uv in zip(floors, uvs)):
                     pairs.append((a, b))
+                    by_picture.add((a, b))
                     self._joins[frozenset((keys[a], keys[b]))] = t
         # joins seen in earlier ticks hold as long as points do (the patches flicker per tick)
         self._joins = {j: tj for j, tj in self._joins.items() if t - tj <= self.map.max_age_s}
@@ -423,6 +503,7 @@ class DynamicObstacles:
             a, b = tuple(j)
             if a in where and b in where:
                 pairs.append((where[a], where[b]))
+                by_picture.add((where[a], where[b]))
         r = post_m / 2
         sq = np.array([[r, r, 0], [r, -r, 0], [-r, r, 0], [-r, -r, 0]])
         posts = lambda idx: (P[idx][:, None, :] + sq[None]).reshape(-1, 3)
@@ -435,26 +516,105 @@ class DynamicObstacles:
             _, lab = connected_components(A, directed=False)
             return [np.asarray(idx)[lab == k] for k in range(lab.max() + 1)]
 
+        def tag(idx, split):
+            """How this shape's points came together, for the map views."""
+            if len(idx) == 1:
+                t_ = "lone point (post)"
+            else:
+                s_ = set(int(i) for i in idx)
+                pic = any(a in s_ and b in s_ for a, b in by_picture)
+                t_ = ("joined: one patch in the pictures, no floor between" if pic
+                      else f"joined: points within {100 * link:.0f} cm")
+            return t_ + ("; split where floor showed through" if split else "")
+
         out = []
         for g in groups_of(list(range(n)), pairs):
             # A solid can't have floor seen through it: if the group's hull covers floor the
             # cameras see, it joined separate things (the wall-floor strip is one long patch
             # and chains everything along a wall). Split it by shorter joins, then into posts.
-            todo = [(g, 0.3), ]
+            todo = [(g, 0.3, False), ]
             while todo:
-                idx, max_len = todo.pop()
+                idx, max_len, split = todo.pop()
                 if len(idx) < min_pts:
                     continue
                 h = supported_hulls([posts(idx)])
-                if not h or len(idx) == 1 or not self._seen_through(h[0][0]):
+                if not h or len(idx) == 1 or not (self._seen_through(h[0][0]) or self._through_robot_free(h[0][0], t)):
                     out += h
+                    self.shape_tags += [tag(idx, split)] * len(h)
                 elif max_len is None:
-                    out += supported_hulls([posts([k]) for k in idx])
+                    hs = supported_hulls([posts([k]) for k in idx])
+                    out += hs
+                    self.shape_tags += ["lone point (post); split where floor showed through"] * len(hs)
                 else:
                     short = [(a, b) for a, b in pairs if np.linalg.norm(P[a] - P[b]) < max_len]
-                    todo += [(sub, max_len / 2 if max_len > 0.08 else None)
+                    todo += [(sub, max_len / 2 if max_len > 0.08 else None, True)
                              for sub in groups_of(idx, short)]
         return out
+
+    def _fit_view(self, gj, res, over, width=400):
+        """What one floor mapping calls floor and standing in camera j's picture, as a
+        transparent layer for that camera's view: green where camera i, warped onto the floor,
+        agrees (floor), red where it clearly doesn't (standing up), shaded where the two don't
+        overlap. Returns (png bytes, floor fraction, standing fraction) of the overlap, with
+        the same thresholds the map uses."""
+        floor = over & (res < self.floor_tau)
+        standing = over & (res > 0.3)
+        rgba = np.zeros(gj.shape + (4,), np.uint8)
+        rgba[~over] = (0, 0, 0, 140)
+        rgba[floor] = (90, 220, 90, 110)
+        rgba[standing] = (70, 70, 255, 120)
+        h = int(round(gj.shape[0] * width / gj.shape[1]))
+        small = cv2.resize(rgba, (width, h), interpolation=cv2.INTER_NEAREST)
+        ok, png = cv2.imencode(".png", small)
+        n = max(int(over.sum()), 1)
+        return (png.tobytes() if ok else b""), round(float(floor.sum()) / n, 3), round(float(standing.sum()) / n, 3)
+
+    def _fit_floor(self, cj, res, over, px=400):
+        """What one floor mapping calls floor (green) and standing (red) in camera j's
+        picture, laid on the floor (z = 0) through camera j's placement and seen from above:
+        an RGBA image over the region, row 0 at y = hi, like the floor photo. Floor lands
+        where it is; anything standing up is smeared away from the camera, as in the photo.
+        Transparent where the pictures don't overlap."""
+        lo, hi = self.lo, self.hi
+        r = max(hi[0] - lo[0], hi[1] - lo[1]) / px
+        W, H = int(np.ceil((hi[0] - lo[0]) / r)), int(np.ceil((hi[1] - lo[1]) / r))
+        rgba = np.zeros(res.shape + (4,), np.uint8)
+        rgba[over & (res < self.floor_tau)] = (90, 220, 90, 150)
+        rgba[over & (res > 0.3)] = (70, 70, 255, 160)
+        G = np.array([[r, 0, lo[0] + r / 2], [0, -r, hi[1] - r / 2], [0, 0, 1.0]])
+        Hm = cj.K @ np.c_[cj.R[:, 0], cj.R[:, 1], cj.t] @ G            # floor pixel -> image pixel
+        top = cv2.warpPerspective(rgba, Hm, (W, H), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_NEAREST)
+        u, v = np.meshgrid(np.arange(W), np.arange(H))
+        depth = (lo[0] + (u + 0.5) * r) * cj.R[2, 0] + (hi[1] - (v + 0.5) * r) * cj.R[2, 1] + cj.t[2]
+        top[depth <= 0.05] = 0                                          # behind the camera
+        return top
+
+    def _through_robot_free(self, V, t, frac=0.05, step=0.02):
+        """Whether more than frac of a hull's volume is space the robot proved empty: its body
+        stood there, or its time-of-flight beam passed through (robot_free, last max_age_s;
+        each already shrunk by the robot's position noise). A hull joining points on both
+        sides of the robot otherwise covers the robot itself (7 Dec 2026). frac only ignores
+        a graze: inside those shapes is empty for certain."""
+        shapes = [e for e in self.robot_free if t - e[0] <= self.map.max_age_s]
+        if not shapes:
+            return False
+        from scipy.spatial import ConvexHull, QhullError
+        try:
+            hull = ConvexHull(V)
+        except (QhullError, ValueError):
+            return False
+        lo, hi = V.min(0), V.max(0)
+        axes = [np.arange(a + step / 2, b, step) for a, b in zip(lo, hi)]
+        if any(len(a) == 0 for a in axes):
+            return False
+        G = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+        G = G[(G @ hull.equations[:, :3].T + hull.equations[:, 3] <= 1e-9).all(1)]
+        if not len(G):
+            return False
+        free = np.zeros(len(G), bool)
+        for _, kind, p in shapes:
+            free |= in_box(G, *p) if kind == "box" else in_cone(G, *p[:4], inset=p[4])
+        return free.mean() > frac
 
     def _seen_through(self, V, frac=0.15):
         """Whether more than frac of a hull's outline in either picture is floor that picture

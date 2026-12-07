@@ -41,7 +41,7 @@ def overlap_mask(H, size_i, size_j, margin=10):
     return cv2.erode(m, np.ones((2 * margin + 1, 2 * margin + 1), np.uint8)) > 0
 
 
-def floor_from_pairs(H0, pi, pj, size_i, gate_px, thr_px=3.0, min_inliers=12):
+def floor_from_pairs(H0, pi, pj, size_i, gate_px, thr_px=3.0, min_inliers=12, info=None, size_j=None):
     """The floor mapping i -> j fitted to matched point pairs (pi in camera i, pj in j), for
     when the cameras see the floor from too different sides for SIFT. The pairs come from
     the placement search (consensus.py: matched corners and the sheet's corners), so they
@@ -50,26 +50,48 @@ def floor_from_pairs(H0, pi, pj, size_i, gate_px, thr_px=3.0, min_inliers=12):
     placements' uncertainty can move a floor point in the picture). A box top or a wall
     is further from the predicted floor than that unless the placement is too unsure to
     tell them apart, and then nothing is known anyway. Returns (H, n_inliers, inlier points
-    in camera j) or (H0, 0, empty)."""
+    in camera j) or (H0, 0, empty). info (a dict), if given, gets why it gave up and the
+    numbers behind it."""
+    info = {} if info is None else info
     pi, pj = np.asarray(pi, np.float64).reshape(-1, 2), np.asarray(pj, np.float64).reshape(-1, 2)
     none = np.zeros((0, 2))
+    info.update(gate_px=round(float(gate_px), 1))
     if len(pi) < min_inliers:
+        info["why"] = f"{len(pi)} pairs offered, {min_inliers} needed"
         return H0, 0, none
     # only pairs the prediction already puts near each other can be floor
     pred = cv2.perspectiveTransform(pi[:, None], H0)[:, 0]
-    near = np.linalg.norm(pred - pj, axis=1) < gate_px
+    off = np.linalg.norm(pred - pj, axis=1)
+    near = off < gate_px
+    info.update(near=int(near.sum()), off_med_px=round(float(np.median(off)), 1))
     if near.sum() < min_inliers:
+        info["why"] = f"{int(near.sum())} pairs within {gate_px:.0f} px of the predicted floor, {min_inliers} needed"
         return H0, 0, none
     H, inl = cv2.findHomography(pi[near], pj[near], cv2.RANSAC, thr_px)
     n = 0 if inl is None else int(inl.sum())
+    info["ransac"] = n
     if H is None or n < min_inliers:
+        info["why"] = f"RANSAC found {n} agreeing pairs, {min_inliers} needed"
         return H0, 0, none
     w, h = size_i
-    g = np.float64([[x, y] for x in np.linspace(0, w, 9) for y in np.linspace(0, h, 7)])
+    wj, hj = size_j or size_i
+    g = np.float64([[x, y] for x in np.linspace(0, w, 17) for y in np.linspace(0, h, 13)])
     a, b = cv2.perspectiveTransform(g[:, None], H0)[:, 0], cv2.perspectiveTransform(g[:, None], H)[:, 0]
-    # compare only where camera i's view lands inside a generous frame around camera j's
-    ok = np.isfinite(a).all(1) & (np.abs(a).max(1) < 4 * max(w, h))
-    if not ok.any() or np.median(np.linalg.norm(a[ok] - b[ok], axis=1)) > gate_px:
+    d = np.linalg.norm(a - b, axis=1)
+    fin = np.isfinite(a).all(1) & np.isfinite(b).all(1)
+    # compare only on the floor both cameras see (camera i's view landing inside camera j's
+    # frame): that is where the mapping is used. Comparing over all of camera i's view, out
+    # to 4x camera j's frame, extrapolated the two planes far past what either camera sees
+    # and rejected good fits (7 Dec 2026, 05:18 replay: 66 agreeing pairs, 218-245 px apart
+    # over the whole view, gate 282-410 px; "0 of 70 inliers" once the gate fell below that)
+    inside = fin & (a[:, 0] >= 0) & (a[:, 0] <= wj) & (a[:, 1] >= 0) & (a[:, 1] <= hj)
+    wide = fin & (np.abs(a).max(1) < 4 * max(w, h))
+    info["plane_off_wide_px"] = round(float(np.median(d[wide])), 1) if wide.any() else None
+    ok = inside if inside.sum() >= 8 else wide
+    dev = float(np.median(d[ok])) if ok.any() else float("inf")
+    info["plane_off_px"] = round(dev, 1)
+    if dev > gate_px:
+        info["why"] = f"the plane the {n} pairs lie on is {dev:.0f} px from the predicted floor (gate {gate_px:.0f} px)"
         return H0, 0, none
     return H / H[2, 2], n, pj[near][inl.ravel() > 0]
 
