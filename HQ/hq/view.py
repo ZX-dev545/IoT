@@ -47,6 +47,7 @@ def view(cfg):
     det = robot_detector(cfg)
     dyn, region, seen_version = None, (None, None), -1
     v3d, last3d, region1 = View3D(), 0.0, (None, None)
+    shown_pts, shown_meshes = [], []           # the map's points and obstacle shapes, for the pictures
     print("Live view. Q or ESC to quit.")
     while True:
         got = [s.latest() for s in streams]
@@ -119,6 +120,7 @@ def view(cfg):
                             psig = np.maximum(psig, p_ + np.linalg.norm(P - cams[k].centre, axis=1) * a_)
                     points = [[*q.tolist(), float(c_), float(e)] for q, c_, e in zip(P, conf, psig)]
                     meshes = dyn.obstacles(now)
+                    shown_pts, shown_meshes = points, meshes
                     sp = dyn.space(z_top=min(hi[2], 1.0), t=now)
                     space = dict(lo=sp["lo"], cell=sp["cell"], nx=sp["nx"], ny=sp["ny"],
                                  h=sp["unknown_h"].ravel(), unseen=sp["unseen"].astype(int).ravel())
@@ -133,7 +135,9 @@ def view(cfg):
             for k, (c, im, s) in enumerate(zip(cams, imgs, streams)):
                 h, w = im.shape[:2]
                 cv2.drawMarker(im, (w // 2, h // 2), (255, 255, 255), cv2.MARKER_CROSS, 40, 1)
-                t = camera_view(im, c, lc, k, corners[k], lsd[k], np.zeros((0, 2)), matched[k], None, (),
+                ok_k = lc.registered[k]
+                t = camera_view(im, c, lc, k, corners[k], lsd[k], np.zeros((0, 2)), matched[k],
+                                shown_pts if ok_k else None, shown_meshes if ok_k else (),
                                 robot, cfg, *region, floor=fl[k], not_floor=nf[k], robot_mask=robot_px[k],
                                 numbered=numbered[k], others=other_views(cams, clean, lc, k))
                 info = f"{s.fps:.1f} fps"
