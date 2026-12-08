@@ -199,3 +199,13 @@ button.mini { font: inherit; font-size: 11.5px; padding: 1px 7px; border-radius:
 button.mini:hover { border-color: var(--accent, #4f8cff); }
 
 .nowrap { white-space: nowrap; }
+
+/* loop timing contents page */
+table.lt td.lt-bar { width: 30%; min-width: 60px; }
+table.lt .bar { height: 8px; }
+table.lt .bar > span:first-child { background: var(--accent); }
+table.lt .bar > span.p90 { background: var(--accent-dim); }
+table.lt tr.lt-d0 td { font-weight: 600; border-top: 1px solid var(--line-2, var(--line)); }
+table.lt tr.lt-d0 td:first-child { color: var(--text); }
+table.lt tr.lt-d2 td, table.lt tr.lt-d3 td { color: var(--muted); }
+table.events tr.sel td { background: var(--accent-dim); }

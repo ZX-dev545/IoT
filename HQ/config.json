@@ -38,11 +38,15 @@
     "marker_id": 42,
     "marker_mm": 85.0,
     "body_mm": [
-      240,
-      170,
+      230,
+      168,
       160
     ],
-    "marker_height_mm": 76
+    "marker_inset_mm": [
+      22,
+      22
+    ],
+    "marker_height_mm": 82
   },
   "region": null,
   "rate_hz": 2.0,
@@ -53,8 +57,8 @@
     "enabled": true,
     "udp_port": 5005,
     "mount_mm": [
-      110,
-      0,
+      165.5,
+      -19.5,
       170
     ],
     "yaw_deg": 0.0,

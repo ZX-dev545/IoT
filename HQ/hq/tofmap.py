@@ -12,9 +12,17 @@ Each reading, taken where the cameras place the robot, says two things:
   (the narrow cone, `model_half_angle_deg`, that also clears camera points), so every cell
   it passed wholly over gets a miss. The robot's body proves its own cells empty the same way.
 
-A cell's chance of holding something is Laplace's rule of succession,
-(hits + 1) / (hits + misses + 2): even odds before any reading, 2/3 after one hit, 6/7
-after five hits and no misses; it falls when later beams pass through (the thing moved).
+One reading is ONE thing somewhere on its arc, not a thing at every cell of it (8 Dec
+2026: each arc cell went in as its own 2/3-likely obstacle, so one 465 mm reading made a
+12-cell band that, widened by the robot's radius, blocked half a metre of open floor). So
+each counted reading is kept as an object (reading_objects): its chance of being real, by
+Laplace's rule after the one return the sensor reported (2/3), and where on its arc it may
+be, spread evenly over the arc's cells and taken away from cells later beams passed through.
+A cell a beam passed through m times keeps (h + 2) / (h + m + 2) of its share, which is
+Laplace's rule for that cell relative to no misses; if little of the arc survives, the
+reading's thing is less likely still there (Bayes, as for the cameras' objects in
+planner.object_hit). A cell's own chance (cells_with_hits) is then that some reading's thing
+is in it: 1 - product over readings of (1 - chance real x share in this cell).
 No tuned prior or weights. Each distinct robot pose counts once: readings repeated from
 the same pose say the same thing again, so a wall firms up with every move, not with
 waiting. Nothing fades with time: walls don't move, and things that do are cleared by
@@ -27,6 +35,8 @@ grow or move freely.
 
 Every change is noted by the method that made it (take_changes), for the map views.
 """
+import time
+
 import numpy as np
 
 RANGE_REL_SD = 0.03          # VL53L0X ranging accuracy: about 3% of the range (datasheet)
@@ -46,9 +56,10 @@ class ToFMap:
         self.reset()
 
     def reset(self):
-        self.cells = {}          # (i, j) -> [hits, misses, z_sum, sigma_max]
+        self.cells = {}          # (i, j) -> [hits, misses, z_sum, sigma_max, t_last_hit, d_mm_last_hit]
         self._last_obs = None    # (x, y, heading, d) of the last reading counted
         self._last_body = None
+        self.readings = []       # counted readings: dict(cells [(i, j)], z, t, d_mm, sigma)
         self.n_obs = 0           # readings counted (distinct poses)
         self.n_repeat = 0        # readings skipped as repeats from the same pose
         self.changes = {}        # since take_changes: method -> list of (x, y, z)
@@ -92,6 +103,7 @@ class ToFMap:
             return False
         self._last_obs = (o[0], o[1], heading, d)
         self.n_obs += 1
+        now = time.time()
         r_hit = d * np.cos(pitch)                                   # horizontal range
         band = max(RANGE_REL_SD * d + sigma, self.cell / np.sqrt(2))
         r_free = r_hit - max(self.margin, band) - self.cell / 2     # wholly short of it
@@ -106,14 +118,20 @@ class ToFMap:
                (np.abs(across) <= along * self.tan_free - sigma - self.cell / 2)
         z = o[2] + rr * np.tan(pitch)                               # beam height there
         hits_pts, weaker, n_free = [], [], 0
-        for k in np.nonzero(hit)[0]:
-            c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0])
+        hk = np.nonzero(hit)[0]
+        if len(hk):
+            self.readings.append(dict(cells=[(int(I[k]), int(J[k])) for k in hk], z=z[hk].astype(float),
+                                      t=now, d_mm=int(round(1000 * d)), sigma=float(sigma),
+                                      origin=(float(o[0]), float(o[1])), heading=heading))
+        for k in hk:
+            c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0, None, None])
             c[0] += 1
             c[2] += z[k]
             c[3] = max(c[3], sigma)
+            c[4], c[5] = now, int(round(1000 * d))
             hits_pts.append((X[k], Y[k], z[k]))
         for k in np.nonzero(miss)[0]:
-            c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0])
+            c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0, None, None])
             c[1] += 1
             if c[0] > 0:
                 weaker.append((X[k], Y[k], c[2] / c[0]))
@@ -141,38 +159,63 @@ class ToFMap:
         inside = (np.abs(dx * c_ + dy * s_) <= hl) & (np.abs(-dx * s_ + dy * c_) <= hw)
         weaker = []
         for k in np.nonzero(inside)[0]:
-            c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0])
+            c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0, None, None])
             c[1] += 1
             if c[0] > 0:
                 weaker.append((X[k], Y[k], c[2] / c[0]))
         self._note("tof_body", weaker)
         return True
 
+    PRIOR_REAL = 2 / 3          # Laplace's rule after one return: the sensor saw something
+
+    def reading_objects(self):
+        """Each counted reading as one object: dict(xy (k, 2) its arc's cell centres, share
+        (k,) where on the arc it may be (sums to 1), p chance it is real and still there,
+        sigma position noise (m), z (k,) beam height, t, d_mm, cells). Shares and p follow
+        the misses since (module docstring)."""
+        out = []
+        for r in self.readings:
+            cs = [self.cells[c] for c in r["cells"]]
+            keep = np.array([(c[0] + 2) / (c[0] + c[1] + 2) for c in cs])   # 1 with no misses
+            mass = float(keep.mean())
+            if mass <= 0:
+                continue
+            c0 = self.PRIOR_REAL
+            p = c0 * mass / (c0 * mass + 1 - c0)
+            xy = (np.array(r["cells"], float) + 0.5) * self.cell
+            out.append(dict(xy=xy, share=keep / keep.sum(), p=p, sigma=r["sigma"] + self.cell / 2, z=r["z"],
+                            t=r["t"], d_mm=r["d_mm"], cells=r["cells"]))
+        return out
+
     def cells_with_hits(self):
-        """Cells any reading ended in: centres (n, 3) at the beam's height there, chance
-        each holds something, hits, misses, position noise (m)."""
+        """Cells any reading ended in: centres (n, 3) at the beam's height there, the chance
+        some reading's thing is in each (module docstring), hits, misses, position noise (m)."""
         ks = [(k, c) for k, c in self.cells.items() if c[0] > 0]
         if not ks:
             z = np.zeros(0)
             return np.zeros((0, 3)), z, z, z, z
+        index = {k: n for n, (k, _) in enumerate(ks)}
+        log_clear = np.zeros(len(ks))
+        for o in self.reading_objects():
+            for c, w in zip(o["cells"], o["share"]):
+                log_clear[index[c]] += np.log1p(-min(o["p"] * w, 1 - 1e-12))
         K = np.array([k for k, _ in ks], float)
-        C = np.array([c for _, c in ks], float)
+        C = np.array([c[:4] for _, c in ks], float)
         P = np.c_[(K + 0.5) * self.cell, C[:, 2] / C[:, 0]]
-        return P, (C[:, 0] + 1) / (C[:, 0] + C[:, 1] + 2), C[:, 0], C[:, 1], C[:, 3]
+        return P, 1.0 - np.exp(log_clear), C[:, 0], C[:, 1], C[:, 3]
 
-    def occupied(self, cell=None, min_p=0.5):
-        """For the planner: cells more likely occupied than not, as points with that chance
-        and a position uncertainty (half a cell plus the robot's noise when hit). With
-        `cell`, merged into cells that size (the planner's): the likeliest one stands for each."""
-        P, p, _, _, s = self.cells_with_hits()
-        keep = p > min_p
-        P, p, s = P[keep], p[keep], s[keep] + self.cell / 2
-        if cell is None or not len(P):
-            return P, p, s
-        best = {}
-        for q, pq, sq in zip(P, p, s):
-            k = (int(q[0] // cell), int(q[1] // cell))
-            if k not in best or pq > best[k][1]:
-                best[k] = (q, pq, sq)
-        q, pq, sq = zip(*best.values())
-        return np.array(q), np.array(pq), np.array(sq)
+    def near(self, xy, r):
+        """Readings whose arc comes within r of xy, nearest first, with the evidence for
+        each: for the planner's re-plan record."""
+        out = []
+        for o in self.reading_objects():
+            d = np.hypot(o["xy"][:, 0] - xy[0], o["xy"][:, 1] - xy[1])
+            if d.min() > r:
+                continue
+            cs = [self.cells[c] for c in o["cells"]]
+            out.append(dict(xy=np.round(o["xy"].T @ o["share"], 3).tolist(), dist_m=round(float(d.min()), 3),
+                            p=round(float(o["p"]), 2), within=round(float(o["share"][d <= r].sum()), 2),
+                            cells=len(o["cells"]), misses=int(sum(c[1] for c in cs)), d_mm=o["d_mm"],
+                            age_s=round(time.time() - o["t"], 1)))
+        out.sort(key=lambda e: e["dist_m"])
+        return out[:5]

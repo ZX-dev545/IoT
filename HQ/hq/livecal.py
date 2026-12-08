@@ -40,11 +40,19 @@ def _marker_local(s):
     return np.array([[-s / 2, s / 2], [s / 2, s / 2], [s / 2, -s / 2], [-s / 2, -s / 2]])
 
 
-def _corners_world(xyyaw, s, h):
+def _corners_world(xyyaw, s, h, tilt=None):
+    """The marker's corners in the world, for a robot pose (x, y, yaw). tilt: the marker's
+    tilt on the robot (rotation vector about the robot's x and y axes, through the marker
+    centre, rad), or None for level."""
     x, y, yaw = xyyaw
-    c, sn = np.cos(yaw), np.sin(yaw)
-    L = _marker_local(s)
-    return np.c_[x + c * L[:, 0] - sn * L[:, 1], y + sn * L[:, 0] + c * L[:, 1], np.full(4, h)]
+    L = np.c_[_marker_local(s), np.zeros(4)]
+    if tilt is not None and np.any(tilt):
+        L = L @ cv2.Rodrigues(np.array([tilt[0], tilt[1], 0.0]))[0].T
+    return L @ _rz(yaw).T + np.array([x, y, h])
+
+
+TILT_PRIOR = np.radians(30.0)     # the marker's tilt on the robot: weak prior around level
+SHEET_FLAT = np.radians(3.0)      # the sheet lies flat (on the floor or a box top): its normal is vertical
 
 
 def _rz(a):
@@ -57,6 +65,8 @@ class LiveCal:
         r = cfg["robot"]
         self.s = r["marker_mm"] / 1000
         self.h = r["marker_height_mm"] / 1000
+        self.tilt = np.zeros(2)           # the marker's tilt on the robot, inferred by the fit (rad)
+        self.tilt_sigma = None            # its uncertainty (rad), once the fit has seen it
         self.cfg = cfg
         self.cams = cams
         self.n = len(cams)
@@ -172,7 +182,9 @@ class LiveCal:
             return False
         if stopped:
             sig = [None if c is None else 0.5 for c in corners]
-        self._add_keyframe([None if c is None else np.asarray(c, float) for c in corners], sig)
+        self._add_keyframe([None if c is None else np.asarray(c, float) for c in corners], sig,
+                           ts=[ts[k] if corners[k] is not None else None for k in range(self.n)],
+                           stopped=stopped)
         return True
 
     def settled(self, max_chi=3.0):
@@ -223,9 +235,10 @@ class LiveCal:
                 return True
         return False
 
-    def _add_keyframe(self, obs, sig=None):
+    def _add_keyframe(self, obs, sig=None, ts=None, stopped=None):
         with self.lock:
-            st = dict(obs=obs, x=None, sig=sig if sig is not None else [None if o is None else 0.5 for o in obs])
+            st = dict(obs=obs, x=None, sig=sig if sig is not None else [None if o is None else 0.5 for o in obs],
+                      ts=ts, stopped=stopped)
             if self.stops:
                 self._check_moved(obs, st["sig"])           # may restart the map (empties stops)
             if not self.stops:
@@ -281,6 +294,21 @@ class LiveCal:
         self.log(f"[livecal] keyframe {len(self.stops)}: " +
                  ", ".join(f"{c.name} {'ok' if r else '-'}" for c, r in zip(self.cams, self.registered)) +
                  ("" if self.rms is None else f"  rms {self.rms:.2f} px"))
+        d = getattr(self, "fit_diag", None)
+        if d:
+            self.log("[livecal] marker tilt on the robot: %.1f deg +- %s deg" % (
+                d["tilt_deg"], "?" if d["tilt_sigma_deg"] is None else d["tilt_sigma_deg"]) +
+                ("" if d.get("sheet_tilt_deg") is None else "; sheet %.1f deg off flat" % d["sheet_tilt_deg"]))
+            self.log("[livecal] misfit: chi %.2f; share marker %.0f%%, sheet %.0f%%, corners %.0f%%, verticals %.0f%%; " % (
+                d["chi"], *(100 * d["share"][k] for k in ("marker", "sheet", "corners", "verticals"))) +
+                "worst: " + ", ".join(f"{x['cam']} kf{x['kf']} {x['px']} px (sigma {x['sigma_px']}, "
+                          f"{'stopped' if x['stopped'] else 'moving' if x['stopped'] is not None else '?'}"
+                          + ("" if x["dt_s"] is None else ", dt %+.2f s" % x["dt_s"]) + ")"
+                          for x in sorted(d["marker"], key=lambda x: -x["px"] / x["sigma_px"])[:3]))
+            worst = sorted(d.get("detail", []), key=lambda x: -x["shape_px"] - np.hypot(*x["shift_px"]))[:3]
+            for x in worst:                               # the three sightings that fit worst
+                self.log(f"[livecal]   {x['cam']} kf{x['kf']}: marker {x['size_obs_px']} px seen, {x['size_pred_px']} px predicted; "
+                         f"whole marker off by {x['shift_px']} px, corners besides that {x['shape_px']} px")
 
     def _first_cam(self):
         st = self.stops[0] if self.stops else None
@@ -346,7 +374,7 @@ class LiveCal:
             if self.registered[k] or st["obs"][k] is None:
                 continue
             if first:
-                Rw = _rz(st["x"][2])
+                Rw = _rz(st["x"][2]) @ cv2.Rodrigues(np.array([*self.tilt, 0.0]))[0]
                 p = np.array([st["x"][0], st["x"][1], self.h])
                 Rcm, tcm = self._pnp_marker_to_cam(cam, st["obs"][k])
                 cam.R = Rcm @ Rw.T                          # Xm = Rw^T (Xw - p)
@@ -356,7 +384,7 @@ class LiveCal:
                 shared = [s for s in self.stops if s["x"] is not None and s["obs"][k] is not None]
                 if len(shared) < getattr(self, "min_shared", 3):
                     continue
-                X = np.vstack([_corners_world(s["x"], self.s, self.h) for s in shared])
+                X = np.vstack([_corners_world(s["x"], self.s, self.h, self.tilt) for s in shared])
                 uv = np.vstack([s["obs"][k] for s in shared])
                 best = self._place_from_shared(cam, shared, k, X, uv)
                 if best is None:
@@ -387,7 +415,7 @@ class LiveCal:
         rp = self.pose([obs[j] if j in others else None for j in range(self.n)])
         if rp is None:
             return None
-        uv, z = self.cams[k].project(_corners_world([rp[0][0], rp[0][1], rp[1]], self.s, self.h))
+        uv, z = self.cams[k].project(_corners_world([rp[0][0], rp[0][1], rp[1]], self.s, self.h, self.tilt))
         return float(np.sqrt(np.mean(np.sum((uv - obs[k]) ** 2, axis=1)))) if np.all(z > 0) else 1e9
 
     def _check_moved(self, obs, sig):
@@ -537,9 +565,44 @@ class LiveCal:
         k = max(ks, key=lambda k: len(self._sheet_obs(k)[0]))
         Rs, ts = self._sheet_to_cam(k)
         c = self.cams[k]
+        self._settle_marker_reading(k, Rs[:, 2])
         self.sheet_pose = (c.R.T @ Rs, c.R.T @ (ts - c.t))
         self.log(f"[livecal] sheet found by {c.name} ({self.scene['sheet'][k]['n_squares']} squares) "
                  f"at {np.round(self.sheet_pose[1], 2)} m")
+
+    def _settle_marker_reading(self, k, n_sheet, margin_deg=10.0):
+        """A camera placed from one view of the marker alone has two readings of it to choose
+        from (IPPE's pair), and from overhead they fit almost equally: 05:18, cam2 took the one
+        41 deg off the sheet (0.20 px) over the one 7.6 deg off it (0.35 px), so the whole
+        world came out tilted 41 deg (the sheet 0.31 m off the floor, cam1's marker "too big",
+        the uncertainty up). In 45 of cam1's 46 frames its best reading had the marker level
+        with the sheet. The fit can't get from one reading to the other by itself (they are
+        separate minima), so here, once the sheet is seen by that camera, the reading whose
+        marker lies closest to the sheet's plane is taken, if it is clearly closer (margin)."""
+        if sum(self.registered) != 1 or not self.stops:
+            return
+        st = next((s for s in self.stops if s["x"] is not None and s["obs"][k] is not None), None)
+        if st is None:
+            return
+        cam = self.cams[k]
+        ang = lambda n: float(np.degrees(np.arccos(min(1.0, abs(n @ n_sheet) / np.linalg.norm(n)))))
+        now = ang(cam.R[:, 2])                              # the world's up, in this camera
+        (Rcm, tcm), a = min(((rt, ang(rt[0][:, 2])) for rt in self._pnp_marker_both(cam, st["obs"][k])),
+                            key=lambda x: x[1])
+        if a > now - margin_deg:
+            return
+        Rw = _rz(st["x"][2]) @ cv2.Rodrigues(np.array([*self.tilt, 0.0]))[0]
+        p = np.array([st["x"][0], st["x"][1], self.h])
+        cam.R = Rcm @ Rw.T
+        cam.t = tcm - cam.R @ p
+        for s in self.stops:                                # the robot poses follow the camera
+            if s is not st and s["obs"][k] is not None:
+                rp = self.pose(s["obs"])
+                if rp is not None:
+                    s["x"] = np.array([rp[0][0], rp[0][1], rp[1]])
+        self.log(f"[livecal] {cam.name}: its view of the marker reads two ways; the other way has the "
+                 f"marker level with the sheet ({a:.0f} deg off it, against {now:.0f} deg): re-placed at "
+                 f"{np.round(cam.centre, 2)} m")
 
     def _snapshot(self):
         return ([(c.R.copy(), c.t.copy()) for c in self.cams],
@@ -644,7 +707,8 @@ class LiveCal:
         nc, ns, nsh, npt = len(ks), len(sts), 6 if sheet else 0, len(pts)
         o_st, o_sh = 6 * nc, 6 * nc + 3 * (ns - 1)
         o_pt = o_sh + nsh
-        npar = o_pt + 3 * npt
+        o_tl = o_pt + 3 * npt                                # the marker's tilt on the robot (2)
+        npar = o_tl + 2
 
         def unpack(p):
             return p[:6 * nc].reshape(nc, 6), np.vstack([sts[0]["x"], p[o_st:o_sh].reshape(ns - 1, 3)])
@@ -655,24 +719,37 @@ class LiveCal:
             return (Xc @ K.T)[:, :2] / Xc[:, 2:]
 
         n_v = sum(len(v[1]) for v in verts)
-        n_res = 8 * len(obs) + sum(2 * len(o[1]) for o in sheet) + 4 * npt + n_v
+        n_res = 8 * len(obs) + 2 + sum(2 * len(o[1]) for o in sheet) + (2 if sheet else 0) + 4 * npt + n_v
 
         def residuals(p):
             poses, xs = unpack(p)
             out = np.empty(n_res)
             m = 0
             for i, j, o, sg in obs:
-                uv = proj(poses[i], self.cams[ks[i]].K, _corners_world(xs[j], self.s, self.h))
+                uv = proj(poses[i], self.cams[ks[i]].K, _corners_world(xs[j], self.s, self.h, p[o_tl:o_tl + 2]))
                 out[m:m + 8] = (uv - o).ravel() / sg
                 m += 8
+            # The marker's tilt on the robot: one fixed tilt for every sighting, inferred like
+            # the robot poses. Weak prior around level (TILT_PRIOR), so that with only
+            # overhead views (which can hardly tell tilt) it stays level rather than wanders.
+            out[m:m + 2] = p[o_tl:o_tl + 2] / TILT_PRIOR
+            m += 2
             if sheet:
                 Rs, ts = cv2.Rodrigues(p[o_sh:o_sh + 3])[0], p[o_sh + 3:o_sh + 6]
                 for i, obj, px, sg in sheet:
                     uv = proj(poses[i], self.cams[ks[i]].K, obj @ Rs.T + ts)
                     out[m:m + 2 * len(px)] = (uv - px).ravel() / sg
                     m += 2 * len(px)
+                # The sheet lies flat, so its normal is the world's vertical (to SHEET_FLAT).
+                # This is what tells the marker's tilt apart from the cameras' own: on 05:18
+                # the card sat ~38 deg off level, and with the level card taken as the floor's
+                # orientation the sheet came out 0.31 m off the floor. Without it the two
+                # can only be told apart once the robot has turned (the tilt then sweeps a
+                # cone around the vertical), and the cameras stayed at +-65-98 cm until then.
+                out[m:m + 2] = Rs[:2, 2] / SHEET_FLAT
+                m += 2
             if npt:
-                X = p[o_pt:].reshape(npt, 3)
+                X = p[o_pt:o_tl].reshape(npt, 3)
                 for q, (i, j, u1, u2, _) in enumerate(pts):
                     out[m:m + 2] = (proj(poses[i], self.cams[ks[i]].K, X[q:q + 1])[0] - u1) / CORNER_PX
                     out[m + 2:m + 4] = (proj(poses[j], self.cams[ks[j]].K, X[q:q + 1])[0] - u2) / CORNER_PX
@@ -689,11 +766,17 @@ class LiveCal:
             A[m:m + 8, 6 * i:6 * i + 6] = 1
             if j > 0:
                 A[m:m + 8, o_st + 3 * (j - 1):o_st + 3 * j] = 1
+            A[m:m + 8, o_tl:o_tl + 2] = 1
             m += 8
+        A[m, o_tl] = A[m + 1, o_tl + 1] = 1
+        m += 2
         for i, obj, px, sg in sheet:
             A[m:m + 2 * len(px), 6 * i:6 * i + 6] = 1
             A[m:m + 2 * len(px), o_sh:o_sh + 6] = 1
             m += 2 * len(px)
+        if sheet:
+            A[m:m + 2, o_sh:o_sh + 3] = 1
+            m += 2
         for q, (i, j, *_ ) in enumerate(pts):
             A[m:m + 2, 6 * i:6 * i + 6] = 1
             A[m + 2:m + 4, 6 * j:6 * j + 6] = 1
@@ -707,6 +790,7 @@ class LiveCal:
         if sheet:
             blocks.append(np.r_[cv2.Rodrigues(self.sheet_pose[0])[0].ravel(), self.sheet_pose[1]])
         blocks += [q[4] for q in pts]
+        blocks.append(self.tilt.copy())
         p0 = np.concatenate(blocks)
         sol = least_squares(residuals, p0, jac_sparsity=A, loss="huber", f_scale=4.0,
                             x_scale="jac", max_nfev=80)
@@ -753,6 +837,49 @@ class LiveCal:
             self.rms = float(np.sqrt(np.mean((sol.fun[:8 * len(obs)] * w) ** 2)))   # px, marker corners
         dof = max(len(sol.fun) - npar, 1)
         self.chi = float(np.sqrt(np.sum(sol.fun ** 2) / dof))          # in units of sigma
+        self.tilt = sol.x[o_tl:o_tl + 2].copy()
+        try:
+            J_ = sol.jac.toarray() if hasattr(sol.jac, "toarray") else np.asarray(sol.jac)
+            Ct = np.linalg.pinv(J_.T @ J_)[o_tl:o_tl + 2, o_tl:o_tl + 2] * max(1.0, self.chi ** 2)
+            self.tilt_sigma = float(np.sqrt(max(np.trace(Ct), 0)))
+        except np.linalg.LinAlgError:
+            self.tilt_sigma = None
+        # Where the misfit is: each marker sighting's error in px (per camera and keyframe),
+        # and each kind of evidence's share of the total squared misfit, so a rise in chi
+        # (which scales the uncertainty up) can be traced to what disagrees.
+        diag, m = dict(marker=[], share={}), 0
+        tot = float(np.sum(sol.fun ** 2)) or 1.0
+        for i, j, o, sg in obs:
+            r = sol.fun[m:m + 8]
+            st_ = sts[j]
+            rv = (r * sg).reshape(4, 2)                       # predicted - observed, px, per corner
+            ctr = o.mean(0)
+            size_o = float(np.linalg.norm(np.roll(o, 1, 0) - o, axis=1).mean())
+            pred = o + rv
+            size_p = float(np.linalg.norm(np.roll(pred, 1, 0) - pred, axis=1).mean())
+            diag.setdefault("detail", []).append(dict(cam=self.cams[ks[i]].name, kf=j + 1,
+                shift_px=np.round(rv.mean(0), 2).tolist(), size_obs_px=round(size_o, 1),
+                size_pred_px=round(size_p, 1), shape_px=round(float(np.sqrt(np.mean((rv - rv.mean(0)) ** 2))), 2)))
+            diag["marker"].append(dict(cam=self.cams[ks[i]].name, kf=j + 1,
+                                       px=round(float(np.sqrt(np.mean((r * sg) ** 2))), 2), sigma_px=round(float(sg), 2),
+                                       stopped=st_.get("stopped"),
+                                       dt_s=None if not st_.get("ts") or st_["ts"][ks[i]] is None else
+                                       round(float(st_["ts"][ks[i]] - np.mean([t_ for t_ in st_["ts"] if t_ is not None])), 2)))
+            m += 8
+        diag["share"]["marker"] = round(float(np.sum(sol.fun[:m] ** 2)) / tot, 3)
+        m += 2                                              # the tilt prior
+        diag["tilt_deg"] = round(float(np.degrees(np.linalg.norm(self.tilt))), 1)
+        diag["tilt_sigma_deg"] = None if self.tilt_sigma is None else round(float(np.degrees(self.tilt_sigma)), 1)
+        k0 = m
+        m += sum(2 * len(o[1]) for o in sheet)
+        diag["share"]["sheet"] = round(float(np.sum(sol.fun[k0:m] ** 2)) / tot, 3)
+        if sheet:                                           # the sheet-lies-flat prior
+            diag["sheet_tilt_deg"] = round(float(np.degrees(np.arcsin(min(1.0, np.linalg.norm(sol.fun[m:m + 2]) * SHEET_FLAT)))), 1)
+            m += 2
+        diag["share"]["corners"] = round(float(np.sum(sol.fun[m:m + 4 * npt] ** 2)) / tot, 3)
+        diag["share"]["verticals"] = round(float(np.sum(sol.fun[m + 4 * npt:] ** 2)) / tot, 3)
+        diag["chi"] = round(self.chi, 2)
+        self.fit_diag = diag
         self.evidence = dict(marker=len(obs), sheet=sum(len(o[1]) for o in sheet), corners=npt,
                              verticals=n_v)
         self._covariance(sol, ks, nc)

@@ -119,7 +119,7 @@ class View3D:
         # robot box
         if robot is not None and body is not None:
             L, Wd, Hh = body
-            (x, y), yaw = robot["pos"][:2], robot["yaw"]
+            (x, y), yaw = robot.get("centre", robot["pos"])[:2], robot["yaw"]     # the body's middle
             c_, s_ = np.cos(yaw), np.sin(yaw)
             base = [(x + c_ * a - s_ * b, y + s_ * a + c_ * b) for a, b in
                     ((L / 2, Wd / 2), (-L / 2, Wd / 2), (-L / 2, -Wd / 2), (L / 2, -Wd / 2))]
@@ -138,8 +138,8 @@ class View3D:
             from .provenance import TOF_WALL, bgr
             wall = np.array(bgr(TOF_WALL), float)
             for x, y, z, p, h_, m_ in tof_cells:
-                if p > 0.5:
-                    f = float(np.clip((p - 0.5) * 2, 0.25, 1.0))
+                if p > 0.02:                # a reading's share of this cell, or more
+                    f = float(np.clip(0.2 + p, 0.25, 1.0))
                     line((x, y, 0.0), (x, y, z), tuple(int(c) for c in wall * f), 2)
         for c in changes or ():
             if c["key"] == "tof_hit":

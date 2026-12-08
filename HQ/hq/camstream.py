@@ -35,6 +35,7 @@ class CamStream:
         self.timeout = timeout
         self._frame = None
         self._t = 0.0
+        self._t_cap = (0.0, 0.0)     # when the latest picture was taken: no earlier, no later
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.fps = 0.0
@@ -53,6 +54,14 @@ class CamStream:
         """(frame BGR, timestamp) or (None, 0)."""
         with self._lock:
             return self._frame, self._t
+
+    def capture_window(self):
+        """(earliest, latest) time the latest picture can have been taken. A snapshot is taken
+        after it was asked for and before the camera answers (CameraWebServer grabs the frame,
+        then sends the headers), however long the picture then takes to arrive; a streamed
+        frame is taken within a sensor frame or so before it arrives."""
+        with self._lock:
+            return self._t_cap
 
     def wait_frame(self, timeout=30.0):     # a camera can take ~20 s to drop a previous client
         t0 = time.time()
@@ -110,11 +119,12 @@ class CamStream:
             try:
                 with urllib.request.urlopen(f"http://{host}:{self.http_port}/capture",
                                             timeout=max(self.timeout, 15.0)) as r:  # weak links trickle
+                    t_hdr = time.time()          # the camera answered: the frame was taken by now
                     jpg = r.read()
                 img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
                 if img is not None:
                     with self._lock:
-                        self._frame, self._t = img, t_req
+                        self._frame, self._t, self._t_cap = img, t_req, (t_req, t_hdr)
                     n += 1
                 fails = 0
             except Exception as e:
@@ -142,7 +152,8 @@ class CamStream:
                 img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
                 if img is not None:
                     with self._lock:
-                        self._frame, self._t = img, time.time()
+                        now = time.time()
+                        self._frame, self._t, self._t_cap = img, now, (now - 0.15, now)
                     n += 1
             if len(buf) > 2_000_000:                   # resync on garbage
                 buf = b""

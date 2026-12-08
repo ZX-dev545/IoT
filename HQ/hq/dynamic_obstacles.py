@@ -24,6 +24,8 @@ Used by `hq run` (app.py); `space()` gives the free/unknown split the viewer dra
 import cv2
 import numpy as np
 
+from .spans import span
+
 from . import cornerfilters as cf
 from .geometry import wide_blur
 from .parallax import floor_from_pairs, floor_homography, refine_floor_direct, refine_floor_homography, residual_map
@@ -206,7 +208,7 @@ class DynamicObstacles:
                 inside = in_cone(G, apex, axis, L, tan_h, inset=sg + pad)
             free[i0:i1, j0:j1, :k1] |= inside.reshape(i1 - i0, j1 - j0, k1)
 
-    def _floor_h(self, ci, cj, gi, gj, key, pairs=None, gate_px=0.0):
+    def _floor_h(self, ci, cj, gi, gj, key, pairs=None, gate_px=0.0, robots=(None, None)):
         """The floor mapping camera i -> j, refitted once per placement (key). Each method's
         result is logged with how well the floor then agrees (median residual over the
         overlap, 0 = identical), so the dashboard can compare them (fit_log)."""
@@ -220,8 +222,9 @@ class DynamicObstacles:
                 if not over_.any():
                     return None
                 if method is not None:       # what this mapping calls floor and standing, as a picture
-                    views[method] = self._fit_view(gj, res_, over_)
-                    floor_views[method] = self._fit_floor(cj, res_, over_)
+                    rob = self._robot_px(robots[1], robots[0], H_, gj.shape)
+                    views[method] = self._fit_view(gj, res_, over_, rob)
+                    floor_views[method] = self._fit_floor(cj, res_, over_, rob)
                 return round(float(np.median(res_[over_])), 3)
             H = floor_homography(ci, cj)
             log = dict(pair=[int(key[1]), int(key[2])], pose=dict(res=agree(H, "pose")))
@@ -284,7 +287,7 @@ class DynamicObstacles:
         return self._H[key]
 
     def update(self, c1, c2, g1, g2, t, robot_masks=(None, None), version=0, lo=None, hi=None,
-               pose_px=(0.0, 0.0), segs=None, epi_px=2.0, plane_pairs=None):
+               pose_px=(0.0, 0.0), segs=None, epi_px=2.0, plane_pairs=None, frames=None):
         """One tick. g1, g2: undistorted grey images. robot_masks: uint8 per view (nonzero =
         robot), or None. version: bump when camera poses change (floor mappings are cached).
         lo, hi: working volume, if it changed. pose_px: how far (px) each camera's projections
@@ -293,6 +296,12 @@ class DynamicObstacles:
         plane_pairs: (p1, p2, tag) matched points from the placement search, or None: the
         floor mapping is fitted to those of them that lie on the predicted floor within the
         pose uncertainty (parallax.floor_from_pairs); tag changes when they do.
+        frames: the two pictures' capture times. Corners count as a new sighting only when
+        BOTH pictures are new since the last one counted: a point needs min_hits matches to be
+        believed, and a pair that reuses either picture repeats that picture's mismatches
+        (8 Dec 2026, tick 91: the loop ran twice on one pair of frames and six corners, three
+        of them mismatches, became 84% obstacles at once; in the replay the same happened
+        with one camera's new picture against the other's old one).
         Returns the 3D points accepted this tick."""
         if lo is not None:
             self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
@@ -301,14 +310,19 @@ class DynamicObstacles:
         pp = None if plane_pairs is None else plane_pairs[:2]
         tag = None if plane_pairs is None else plane_pairs[2]
         self.plane_fit = {}
-        H12 = self._floor_h(c1, c2, g1, g2, (version, 0, 1, tag), pp, gate)
-        H21 = self._floor_h(c2, c1, g2, g1, (version, 1, 0, tag), None if pp is None else pp[::-1], gate)
-        res1, over1, w21 = residual_map(g2, g1, H21)     # in view 1
-        res2, over2, w12 = residual_map(g1, g2, H12)     # in view 2
-        sig = noise_sigma(g1), noise_sigma(g2)
+        with span("floor mapping between the cameras (cached per pose)"):
+            H12 = self._floor_h(c1, c2, g1, g2, (version, 0, 1, tag), pp, gate, robots=robot_masks)
+            H21 = self._floor_h(c2, c1, g2, g1, (version, 1, 0, tag), None if pp is None else pp[::-1], gate,
+                                robots=robot_masks[::-1])
+        with span("floor residual (warp + compare)", n=2):
+            res1, over1, w21 = residual_map(g2, g1, H21)     # in view 1
+            res2, over2, w12 = residual_map(g1, g2, H12)     # in view 2
+            sig = noise_sigma(g1), noise_sigma(g2)
         masks, floors, standing = [], [], []
-        for res, over, rm, g, w, sg in ((res1, over1, robot_masks[0], g1, w21, sig),
-                                         (res2, over2, robot_masks[1], g2, w12, sig[::-1])):
+        _fs = span("floor evidence (texture, pose blur)", n=2)
+        _fs.__enter__()
+        for res, over, rm, g, w, sg in ((res1, over1, self._robot_px(robot_masks[0], robot_masks[1], H21, g1.shape, 15), g1, w21, sig),
+                                         (res2, over2, self._robot_px(robot_masks[1], robot_masks[0], H12, g2.shape, 15), g2, w12, sig[::-1])):
             not_floor = ((res > 0.3) & over).astype(np.uint8) * 255
             not_floor = cv2.morphologyEx(not_floor, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
             standing.append(not_floor > 0)
@@ -318,9 +332,8 @@ class DynamicObstacles:
             textured = (local_sd(g) > 3 * sg[0]) & (local_sd(w) > 3 * sg[1])
             floor = over & (res < self.floor_tau) & textured
             if rm is not None:
-                robot = cv2.dilate((rm > 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
-                search[robot] = 0
-                floor &= ~robot
+                search[rm] = 0
+                floor &= ~rm
             # Camera-pose uncertainty (pose_px, 1 sigma in pixels) blurs the floor evidence: a
             # pixel counts as floor if most of its neighbourhood within that uncertainty does.
             # (Eroding by it instead wiped out everything on a real floor, where floor evidence
@@ -334,28 +347,42 @@ class DynamicObstacles:
                 floor = wide_blur(floor.astype(np.float32), sg_px) > 0.5
             masks.append(search)
             floors.append(floor)
-        cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi, epi_px=epi_px)
+        _fs.__exit__(None, None, None)
+        with span("corner candidates on epipolar lines") as s_:
+            cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi, epi_px=epi_px)
+            s_["n"] = len(cand["X"])
         counts = [int(len(cand["X"]))]                   # survivors of each filter, for the dashboard
-        keep = cf.floor_filter(cand, res1, res2)
+        with span("filter: floor residual", n=len(cand["X"])):
+            keep = cf.floor_filter(cand, res1, res2)
         counts.append(int(keep.sum()))
         if segs is None:
             segs = (cf.segments(g1), cf.segments(g2))
         if keep.any():
-            e = cf.edge_filter(_pairs(cand, keep), c1, c2, segs[0], segs[1])
+            with span("filter: edge directions", n=int(keep.sum())):
+                e = cf.edge_filter(_pairs(cand, keep), c1, c2, segs[0], segs[1])
             keep[np.nonzero(keep)[0][~e]] = False
         counts.append(int(keep.sum()))
         if keep.any():
             ncc = np.full(len(keep), -1.0)
-            ncc[keep] = cf.ncc_scores(_pairs(cand, keep), c1, c2, g1, g2, res2)
+            with span("filter: plane-warped NCC", n=int(keep.sum())):
+                ncc[keep] = cf.ncc_scores(_pairs(cand, keep), c1, c2, g1, g2, res2)
             counts.append(int((keep & (ncc > 0.6)).sum()))
-            keep = cf.mutual_best(cand, ncc, keep & (ncc > 0.6))
+            with span("filter: mutual best"):
+                keep = cf.mutual_best(cand, ncc, keep & (ncc > 0.6))
         else:
             counts.append(0)
         counts.append(int(keep.sum()))
         self.filter_counts = counts
         X = cand["X"][keep]
-        self.map.add(X, t)
-        self.map.carve([c1, c2], floors)
+        frames = None if frames is None else tuple(round(float(f_), 4) for f_ in frames)
+        last = getattr(self, "_frames_counted", None)
+        if frames is None or last is None or all(a != b for a, b in zip(frames, last)):
+            self.map.add(X, t)
+            self._frames_counted = frames
+        else:
+            self.repeat_frames = getattr(self, "repeat_frames", 0) + 1
+        with span("floor seen through clears points", n=len(self.map.cells) if hasattr(self.map, "cells") else None):
+            self.map.carve([c1, c2], floors)
         self.last = dict(masks=masks, floors=floors, res=(res1, res2), not_floor=standing, accepted=X, n_candidates=len(keep),
                          noise=sig, pose_px=tuple(pose_px),
                          # for display: corners found in each view, the pairs accepted, segments
@@ -551,16 +578,37 @@ class DynamicObstacles:
                              for sub in groups_of(idx, short)]
         return out
 
-    def _fit_view(self, gj, res, over, width=400):
+    @staticmethod
+    def _robot_px(rm_j, rm_i, H_ij, shape, grow=15):
+        """Camera j's pixels the robot spoils for the floor test, or None: where camera j sees
+        the robot itself, and where camera i's picture of the robot lands once warped onto
+        the floor (its "ghost": standing up, so it lands beside the robot, away from camera
+        i). Both are the robot, not an obstacle; the ghost used to count as standing up and
+        kept the floor next to the robot unproven (7 Dec 2026)."""
+        out = None
+        k = np.ones((grow, grow), np.uint8)
+        if rm_j is not None:
+            out = cv2.dilate((rm_j > 0).astype(np.uint8), k) > 0
+        if rm_i is not None and H_ij is not None:
+            g = cv2.warpPerspective(cv2.dilate((rm_i > 0).astype(np.uint8), k), H_ij, (shape[1], shape[0]),
+                                    flags=cv2.INTER_NEAREST) > 0
+            out = g if out is None else out | g
+        return out
+
+    def _fit_view(self, gj, res, over, rob=None, width=400):
         """What one floor mapping calls floor and standing in camera j's picture, as a
         transparent layer for that camera's view: green where camera i, warped onto the floor,
         agrees (floor), red where it clearly doesn't (standing up), shaded where the two don't
         overlap. Returns (png bytes, floor fraction, standing fraction) of the overlap, with
         the same thresholds the map uses."""
+        if rob is not None:
+            over = over & ~rob
         floor = over & (res < self.floor_tau)
         standing = over & (res > 0.3)
         rgba = np.zeros(gj.shape + (4,), np.uint8)
         rgba[~over] = (0, 0, 0, 140)
+        if rob is not None:
+            rgba[rob] = (159, 211, 56, 120)          # the robot (and its ghost): not judged
         rgba[floor] = (90, 220, 90, 110)
         rgba[standing] = (70, 70, 255, 120)
         h = int(round(gj.shape[0] * width / gj.shape[1]))
@@ -569,7 +617,7 @@ class DynamicObstacles:
         n = max(int(over.sum()), 1)
         return (png.tobytes() if ok else b""), round(float(floor.sum()) / n, 3), round(float(standing.sum()) / n, 3)
 
-    def _fit_floor(self, cj, res, over, px=400):
+    def _fit_floor(self, cj, res, over, rob=None, px=400):
         """What one floor mapping calls floor (green) and standing (red) in camera j's
         picture, laid on the floor (z = 0) through camera j's placement and seen from above:
         an RGBA image over the region, row 0 at y = hi, like the floor photo. Floor lands
@@ -578,9 +626,13 @@ class DynamicObstacles:
         lo, hi = self.lo, self.hi
         r = max(hi[0] - lo[0], hi[1] - lo[1]) / px
         W, H = int(np.ceil((hi[0] - lo[0]) / r)), int(np.ceil((hi[1] - lo[1]) / r))
+        if rob is not None:
+            over = over & ~rob
         rgba = np.zeros(res.shape + (4,), np.uint8)
         rgba[over & (res < self.floor_tau)] = (90, 220, 90, 150)
         rgba[over & (res > 0.3)] = (70, 70, 255, 160)
+        if rob is not None:
+            rgba[rob] = (159, 211, 56, 110)          # the robot (and its ghost): set aside
         G = np.array([[r, 0, lo[0] + r / 2], [0, -r, hi[1] - r / 2], [0, 0, 1.0]])
         Hm = cj.K @ np.c_[cj.R[:, 0], cj.R[:, 1], cj.t] @ G            # floor pixel -> image pixel
         top = cv2.warpPerspective(rgba, Hm, (W, H), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_NEAREST)

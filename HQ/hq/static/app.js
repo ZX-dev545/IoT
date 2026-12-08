@@ -41,18 +41,19 @@ const st = {
 // Layers: what each overlay is, in words, so the picture explains itself. Defaults per mode.
 const MAP_LAYERS = [
   { key: "obstacles", label: "Obstacles", c: "#4f8cff", d: "Objects the cameras found: clusters of matched corners, drawn as solids", m: 1, v: 1 },
-  { key: "corners", label: "Corner points", c: "#ffd24a", d: "Corners both cameras matched and triangulated; bright = confident (seen repeatedly)", m: 0, v: 1 },
+  { key: "corners", label: "Corner points", c: "#ffd24a", d: "Corners both cameras matched and triangulated; bright = confident (seen repeatedly)", m: 1, v: 1 },
   { key: "halos", label: "Corner uncertainty", c: "rgba(255,210,74,.35)", d: "Sphere as wide as each corner's position uncertainty relative to the robot, with the part the robot's body and ToF beam proved empty cut away (smaller, shifted; orange where cut). Absolute uncertainty while the robot is unseen", m: 0, v: 0 },
-  { key: "edges", label: "Matched edges", c: "#ffe58a", d: "Straight edges matched between the cameras and triangulated", m: 0, v: 1 },
+  { key: "edges", label: "Matched edges", c: "#ffe58a", d: "Straight edges matched between the cameras and triangulated", m: 1, v: 1 },
   { key: "fog", label: "Unknown space", c: "#b8c2cc", d: "Fog: space nothing has proven empty yet, up to the height it reaches", m: 1, v: 1 },
   { key: "unseen", label: "Unseen floor", c: "#3a3350", d: "Floor no camera has evidence for", m: 1, v: 1 },
   { key: "free", label: "Proven empty by the robot", c: "linear-gradient(90deg,#38d39f,#ffb38a)", d: "Floor the robot's own body (green) or its ToF beam (orange) proved empty", m: 0, v: 1 },
-  { key: "hazard", label: "Collision chance (planner)", c: "linear-gradient(90deg,#3b2414,#ff7a1a,#ff3355)", d: "Chance the robot, centred here, touches something the map holds (unknown space aside: that is the fog); red = blocked (> 50%)", m: 0, v: 1 },
-  { key: "tofwall", label: "ToF wall", c: "#ff5a36", d: "Where time-of-flight readings ended (2 cm cells); bright = certain (Laplace's rule)", m: 1, v: 1 },
+  { key: "hazard", label: "Collision chance (planner)", c: "linear-gradient(90deg,rgba(255,170,60,.35),#ff7a1a,#ff3355)", d: "Chance the robot, with its turning point (between the wheels) here, touches something the map holds (unknown space aside: that is the fog), facing whichever way is best. The planner uses the body's real rectangle at each of 8 headings, and what it sweeps turning on the spot: red = blocked facing any way (> 50%); red outline only = blocked facing some ways, not all. See-through, so the pictures underneath show what is there", m: 1, v: 1 },
+  { key: "tofwall", label: "ToF wall", c: "#ff5a36", d: "Where time-of-flight readings ended (2 cm cells). Each reading is one thing somewhere on its 25° arc, so its cells share it: a lone reading's arc is dim, cells several readings agree on are bright; beams passing through since take their share away", m: 1, v: 1 },
   { key: "beam", label: "ToF beam", c: "#ff7a59", d: "The latest reading, from the sensor to where it ended", m: 1, v: 1 },
   { key: "changes", label: "Changes this tick", c: "conic-gradient(#ffd24a 0 25%,#2f8fe0 0 50%,#38d39f 0 75%,#ff5a36 0)", d: "Every map change this tick, coloured by the method that made it", m: 0, v: 1 },
   { key: "path", label: "Goal and path", c: "#ff4fd8", d: "The clicked goal and the planned path to it", m: 1, v: 1 },
-  { key: "clear", label: "Robot clearance", c: "rgba(56,211,159,.5)", d: "Circle the planner keeps free around the robot's centre (half its diagonal)", m: 0, v: 1 },
+  { key: "replan", label: "Last change of plan", c: "#9aa4ae", d: "The way the planner gave up at its last change of plan (grey, dashed, from where the robot was then) and the spots along it whose hit chance rose most (orange rings). Pick another change in the Planner decisions card", m: 1, v: 1 },
+  { key: "clear", label: "Turning circle", c: "rgba(56,211,159,.5)", d: "The circle the body sweeps turning right round on the spot, about the point it turns round (learnt from its own turns: the marker swings round it; the body centre until 3 turns are seen). A turn only needs the slice it actually sweeps clear; the robot backs off first if something is more likely than not in that slice", m: 0, v: 1 },
   { key: "cams", label: "Cameras", c: "#aab4c0", d: "Where the cameras placed themselves, and their fields of view", m: 1, v: 1 },
   { key: "grid", label: "Floor grid", c: "#3a4552", d: "10 cm grid on the floor (z = 0), origin where the robot was first seen", m: 1, v: 1 },
   { key: "ff_kept", group: "floorfit", only: "mission", label: "Floor mapping", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Where the floor mapping the map uses says floor (green) or standing up (red), laid on the floor from each camera's latest fit. Floor lands where it is; anything standing is smeared away from the camera", m: 0, v: 0 },
@@ -60,7 +61,7 @@ const MAP_LAYERS = [
   { key: "ff_pairs", group: "floorfit", only: "dev", label: "Floor mapping: RANSAC on matched pairs", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the mapping fitted by RANSAC to the corners the placement search matched", m: 0, v: 0 },
   { key: "ff_sift", group: "floorfit", only: "dev", label: "Floor mapping: SIFT + RANSAC", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the mapping fitted to SIFT features on the floor's texture", m: 0, v: 0 },
   { key: "ff_direct", group: "floorfit", only: "dev", label: "Floor mapping: direct alignment (ECC)", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the pictures aligned directly on the sheet (no features)", m: 0, v: 0 },
-  { key: "photo", label: "Camera pictures on the floor", c: "linear-gradient(90deg,#8a6a4a,#c9b9a0)", d: "Both pictures projected onto the floor. Blurred by the cameras' pose uncertainty, so off by default; HQ draws it only while this is on", m: 0, v: 0 },
+  { key: "photo", label: "Camera pictures on the floor", c: "linear-gradient(90deg,#8a6a4a,#c9b9a0)", d: "Both pictures projected onto the floor, under everything else, so the obstacles behind each patch can be seen. The floor lands true; anything standing up is smeared away from the camera that sees it (it starts where it meets the floor). Not blurred: the map and the robot are placed with the same camera poses, so near the robot the pictures line up with the map; where the two cameras disagree, things show twice. HQ draws it only while this is on (~0.2 s a tick)", m: 1, v: 1 },
 ];
 const METHODS = [["pose", "Poses only", "homography from the two camera placements"], ["pairs", "RANSAC on matched pairs", "fitted to corners the placement search matched"],
   ["sift", "SIFT + RANSAC", "fitted to SIFT features on the floor's texture"], ["direct", "Direct alignment (ECC)", "pictures aligned on the sheet, no features; kept if the sheet then agrees better"]];
@@ -142,7 +143,7 @@ function legendHTML(kind) {
   const L = kind === "map" ? MAP_LAYERS : CAM_LAYERS, ff = L.find(l => l.group && layerOn(kind, l.key));
   return L.filter(l => layerOn(kind, l.key) && l.key !== "grid" && l.key !== "hq" && !l.group)
     .map(l => `<span title="${esc(l.d)}"><i style="background:${l.c}"></i>${esc(l.label)}</span>`).join("")
-    + (ff ? `<span title="${esc(ff.d)}"><i style="background:#5adc5a"></i>Floor</span><span><i style="background:#ff4646"></i>Standing up</span>`
+    + (ff ? `<span title="${esc(ff.d)}"><i style="background:#5adc5a"></i>Floor</span><span><i style="background:#ff4646"></i>Standing up</span><span title="The robot, and where the other camera's picture of it lands once laid on the floor: set aside, not judged"><i style="background:#38d39f"></i>Robot, set aside</span>`
       + (kind === "cam" ? `<span><i style="background:#222"></i>Pictures don't overlap</span>` : ffStatus(ff.key.slice(3))) : "");
 }
 // What became of one method in one fit. Each method starts from the one before it (poses,
@@ -239,7 +240,9 @@ const mats = {
   fog: new THREE.MeshBasicMaterial({ color: 0xb8c2cc, transparent: true, opacity: 0.12, depthWrite: false }),
   unseen: new THREE.MeshBasicMaterial({ color: 0x3a3350, transparent: true, opacity: 0.55, depthWrite: false }),
   tint: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.32, depthWrite: false }),
-  heat: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.6, depthWrite: false }),
+  heat: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.3, depthWrite: false }),
+  heatBlocked: new THREE.MeshBasicMaterial({ color: 0xff3355, transparent: true, opacity: 0.38, depthWrite: false }),
+  heatEdge: new THREE.LineBasicMaterial({ color: 0xff3355, transparent: true, opacity: 0.9 }),
   wall: new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.9 }),
   halo: new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.1, depthWrite: false }),
   haloCut: new THREE.MeshBasicMaterial({ color: 0xff9f43, transparent: true, opacity: 0.22, depthWrite: false }),
@@ -287,7 +290,11 @@ function buildStatic(S) {
 }
 
 function buildDynamic(S) {
-  for (const k of ["obstacles", "corners", "halos", "edges", "fog", "unseen", "free", "hazard", "tofwall", "beam", "changes", "path", "clear"]) clear(G[k]);
+  for (const k of ["obstacles", "corners", "halos", "edges", "fog", "unseen", "free", "hazard", "tofwall", "beam", "changes", "path", "replan", "clear"]) clear(G[k]);
+  // with the pictures on the floor underneath, the layers over them are thinner, so what
+  // is there shows through (unseen floor: 55% -> 25%; fog: 12% -> 6%)
+  const photo = layerOn("map", "photo");
+  mats.unseen.opacity = photo ? 0.25 : 0.55; mats.fog.opacity = photo ? 0.06 : 0.12;
   clear(robotG);
   const sp = S.space;
   if (sp) {
@@ -304,18 +311,29 @@ function buildDynamic(S) {
       ([, , b], c) => c.copy((b & 2) && (b & 4) ? body.clone().lerp(beam, 0.5) : (b & 2) ? body : beam)));
     const hz = S.hazard;
     if (hz && hz.p?.length === sp.nx * sp.ny) {
-      const blocked = new Set(hz.blocked || []), tiles = [];
-      hz.p.forEach((p, k) => { if (p > 0.03 || blocked.has(k)) tiles.push([...cellXY(sp, k), p, blocked.has(k)]); });
-      const lo = new THREE.Color(0x3b2414), mid = new THREE.Color(0xff7a1a), red = new THREE.Color(0xff3355);
+      // see-through (the pictures on the floor show what is there): pale orange for a low
+      // chance, red where blocked facing any way, a red outline where blocked facing some ways
+      const blocked = new Set(hz.blocked || []), tiles = [], red = new THREE.Color(0xff3355);
+      hz.p.forEach((p, k) => { if (p > 0.1 && !blocked.has(k)) tiles.push([...cellXY(sp, k), p]); });
+      const lo = new THREE.Color(0xffc27a), mid = new THREE.Color(0xff7a1a);
       if (tiles.length) G.hazard.add(instanced(unitTile, mats.heat, tiles, ([x, y]) => M4.compose(V(x, y, 0.005), Q0, V(sp.cell * 0.96, sp.cell * 0.96, 1)),
-        ([, , p, b], c) => b ? c.copy(red) : c.copy(lo).lerp(mid, Math.min(1, p * 2))));
+        ([, , p], c) => c.copy(lo).lerp(mid, Math.min(1, p * 2))));
+      const bl = [...blocked].map(k => cellXY(sp, k));
+      if (bl.length) G.hazard.add(instanced(unitTile, mats.heatBlocked, bl, ([x, y]) => M4.compose(V(x, y, 0.006), Q0, V(sp.cell * 0.96, sp.cell * 0.96, 1))));
+      const edge = [];
+      for (const [x, y] of [...bl, ...(hz.some_headings || []).map(k => cellXY(sp, k))]) {
+        const h = sp.cell * 0.46;
+        edge.push(V(x - h, y - h, 0.007), V(x + h, y - h, 0.007), V(x + h, y - h, 0.007), V(x + h, y + h, 0.007),
+                  V(x + h, y + h, 0.007), V(x - h, y + h, 0.007), V(x - h, y + h, 0.007), V(x - h, y - h, 0.007));
+      }
+      if (edge.length) G.hazard.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(edge), mats.heatEdge));
     }
   }
-  const tc = (S.tof_cells || []).filter(c => c[3] > 0.5);
+  const tc = (S.tof_cells || []).filter(c => c[3] > 0.02);
   if (tc.length) {
     const dim = new THREE.Color(0x4a2219), hi = new THREE.Color(0xff5a36);
     G.tofwall.add(instanced(unitBox, mats.wall, tc, ([x, y, z]) => M4.compose(V(x, y, z / 2), Q0, V(0.018, 0.018, z)),
-      ([, , , p], c) => c.copy(dim).lerp(hi, Math.min(1, (p - 0.5) * 2))));
+      ([, , , p], c) => c.copy(dim).lerp(hi, Math.min(1, 0.2 + p))));
   }
   const pos = [], col = [], cc = new THREE.Color();
   for (const ch of S.changes || []) { cc.set(ch.colour); for (const [x, y, z] of ch.pts) { pos.push(x, y, z + 0.01); col.push(cc.r, cc.g, cc.b); } }
@@ -355,12 +373,25 @@ function buildDynamic(S) {
   const d = S.drive;
   if (d?.goal) { const g = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.06, 32), mats.goal); g.position.set(d.goal[0], d.goal[1], 0.006); G.path.add(g); }
   if (d?.path?.length > 1) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(d.path.map(([x, y]) => V(x, y, 0.012))), mats.path); l.renderOrder = 11; G.path.add(l); }
+  const rp = shownDecision(S);
+  if (rp?.old_path?.length > 1) {
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rp.old_path.map(([x, y]) => V(x, y, 0.011))),
+      new THREE.LineDashedMaterial({ color: 0x9aa4ae, dashSize: 0.03, gapSize: 0.02, depthTest: false }));
+    l.computeLineDistances(); l.renderOrder = 11; G.replan.add(l);
+    for (const c of rp.culprits || []) {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.03, 0.042, 24), new THREE.MeshBasicMaterial({ color: 0xff9f43, side: THREE.DoubleSide, depthTest: false }));
+      ring.position.set(c.xy[0], c.xy[1], 0.013); ring.renderOrder = 12; G.replan.add(ring);
+    }
+  }
   if (S.robot) {
-    const [x, y] = S.robot.pos, [L, W, H] = S.robot_body_m;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(L, W, H), mats.robot); body.position.set(x, y, H / 2); body.rotation.z = S.robot.yaw; robotG.add(body);
+    const [x, y] = S.robot.pos, [L, W, H] = S.robot_body_m, [bx, by] = S.robot.centre || S.robot.pos;   // body centre: ahead of and to starboard of the marker
+    const body = new THREE.Mesh(new THREE.BoxGeometry(L, W, H), mats.robot); body.position.set(bx, by, H / 2); body.rotation.z = S.robot.yaw; robotG.add(body);
     robotG.add(new THREE.ArrowHelper(V(Math.cos(S.robot.yaw), Math.sin(S.robot.yaw), 0), V(x, y, H + 0.02), 0.25, 0x38d39f));
-    const r = 0.5 * Math.hypot(L, W), ring = [];
-    for (let a = 0; a <= 64; a++) ring.push(V(x + r * Math.cos(a / 32 * Math.PI), y + r * Math.sin(a / 32 * Math.PI), 0.008));
+    // the circle a turn on the spot sweeps, about the learnt turning point (drive.sweep)
+    const sw = S.drive?.sweep, yw = S.robot.yaw, [pa, pb] = sw?.pivot || [0, 0];
+    const cx = x + pa * Math.cos(yw) - pb * Math.sin(yw), cy = y + pa * Math.sin(yw) + pb * Math.cos(yw);
+    const r = sw?.r ?? 0.5 * Math.hypot(L, W), ring = [];
+    for (let a = 0; a <= 64; a++) ring.push(V(cx + r * Math.cos(a / 32 * Math.PI), cy + r * Math.sin(a / 32 * Math.PI), 0.008));
     G.clear.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ring), mats.clear));
   }
 }
@@ -564,7 +595,7 @@ function drawOverlays(g, F, name, S, cs) {
     }
   }
   if (pr && layerOn("cam", "tof")) {
-    for (const t of (S.tof_cells || []).filter(t => t[3] > 0.5)) line([[t[0], t[1], 0], [t[0], t[1], t[2]]], `rgba(255,90,54,${0.3 + 0.7 * Math.min(1, (t[3] - 0.5) * 2)})`, lw * 2);
+    for (const t of (S.tof_cells || []).filter(t => t[3] > 0.02)) line([[t[0], t[1], 0], [t[0], t[1], t[2]]], `rgba(255,90,54,${Math.min(1, 0.25 + t[3])})`, lw * 2);
     if (S.tof?.beam) { line(S.tof.beam, "#ff7a59", lw * 2); const p = pr(S.tof.beam[1]); if (p) { g.fillStyle = "#ff7a59"; g.beginPath(); g.arc(p[0], p[1], 4 * F.dpr, 0, 7); g.fill(); } }
   }
   if (pr && layerOn("cam", "path") && S.drive) {
@@ -572,8 +603,8 @@ function drawOverlays(g, F, name, S, cs) {
     if (S.drive.goal) { const [gx, gy] = S.drive.goal, ring = []; for (let a = 0; a < 24; a++) ring.push([gx + 0.05 * Math.cos(a / 12 * Math.PI), gy + 0.05 * Math.sin(a / 12 * Math.PI), 0]); line(ring, "#ff4fd8", lw * 2, null, true); }
   }
   if (pr && layerOn("cam", "robot") && S.robot) {
-    const [x, y] = S.robot.pos, yaw = S.robot.yaw, [L, W, H] = S.robot_body_m, cy = Math.cos(yaw), sy = Math.sin(yaw);
-    const k = [[L / 2, W / 2], [L / 2, -W / 2], [-L / 2, -W / 2], [-L / 2, W / 2]].map(([a, b]) => [x + a * cy - b * sy, y + a * sy + b * cy]);
+    const [x, y] = S.robot.pos, [bx, by] = S.robot.centre || S.robot.pos, yaw = S.robot.yaw, [L, W, H] = S.robot_body_m, cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const k = [[L / 2, W / 2], [L / 2, -W / 2], [-L / 2, -W / 2], [-L / 2, W / 2]].map(([a, b]) => [bx + a * cy - b * sy, by + a * sy + b * cy]);
     const bot = k.map(([a, b]) => [a, b, 0]), top = k.map(([a, b]) => [a, b, H]);
     line(bot, "#38d39f", lw * 1.6, null, true); line(top, "#38d39f", lw * 1.6, null, true);
     for (let i = 0; i < 4; i++) line([bot[i], top[i]], "#38d39f", lw * 1.6);
@@ -722,7 +753,7 @@ const TECHS = [
       { title: "Camera position uncertainty, with the robot's evidence", unit: "cm", agg: "last",
         series: camNames(S).flatMap((k, i) => [{ label: `${k} cameras alone`, c: CAM_COLOURS[i % 4], dash: "4 3", get: r => r.clip?.cam0_cm?.[k] }, { label: `${k} with robot evidence`, c: CAM_COLOURS[i % 4], get: r => r.clip?.cam_cm?.[k] }]) },
       { title: "Corners whose uncertainty was cut", unit: "", agg: "last", series: [{ label: "corners", c: "#ff9f43", get: r => r.clip?.cut }] }] },
-  { name: "Time-of-flight wall map", how: "Laplace's rule over hits and misses, one vote per distinct pose",
+  { name: "Time-of-flight wall map", how: "each reading one thing somewhere on its arc (2/3 real by Laplace's rule), moved off cells later beams pass through; one vote per distinct pose",
     charts: () => [{ title: "Wall cells", unit: "", agg: "last", series: [{ label: "likely (>50%)", c: "#ff5a36", get: r => r.tof_likely }, { label: "firm (>80%)", c: "#ffb38a", dash: "4 3", get: r => r.tof_firm }] }] },
   { name: "Planner", how: "A* on length ÷ chance the way is clear",
     charts: () => [{ title: "Planned path length", unit: "m", agg: "last", series: [{ label: "path", c: "#ff4fd8", get: r => r.path_m }] }] },
@@ -883,6 +914,64 @@ function techCard(S) {
       ${(st.mode !== "dev" && T.mission ? T.mission(S) : T.tables ? T.tables(S) : []).join("")}
       ${(T.charts ? T.charts(S) : []).filter(c => c.series.length).map(lineChart).join("")}</div>`).join("")}</div></div>`;
 }
+// ---- Loop timing as a contents page: each stage a bundle of methods (hq/spans.py) ----
+const fms = v => !ok(v) ? "–" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+const pctS = v => v == null ? "–" : `${Math.round(100 * v)}%`;
+function perN(c) {                      // how the time grows with the work done (fitted over the last ticks)
+  const q = c.per_n; if (!q) return "";
+  const u = q.n_med >= 1000 ? 1000 : q.n_med >= 100 ? 100 : q.n_med >= 10 ? 10 : 1;
+  const v = q.ms_per * u;
+  return `<span title="least-squares fit over the last ticks: ${fms(q.base_ms)} ms + ${q.ms_per} ms per item; r = ${q.r}; ${q.n_last} items this tick">${v >= 0 ? "+" : ""}${fms(v)} ms / ${u}${Math.abs(q.r) < 0.5 ? ' <span class="faint">(weak)</span>' : ""}</span>`;
+}
+function timingRows(nodes, depth, maxv) {
+  return nodes.map(c => `<tr class="lt-d${Math.min(depth, 3)}"><td style="padding-left:${4 + 14 * depth}px" title="${c.calls != null ? `${c.calls} call${c.calls === 1 ? "" : "s"} this tick` : ""}">${esc(c.name)}</td>
+    <td class="lt-bar"><span class="bar"><span style="width:${100 * Math.min(1, c.med / maxv)}%"></span><span class="p90" style="width:${100 * Math.max(0, Math.min(1, c.p90 / maxv) - Math.min(1, c.med / maxv))}%"></span></span></td>
+    <td>${fms(c.last)}</td><td>${fms(c.med)}</td><td>${fms(c.p90)}</td><td>${pctS(c.share)}</td><td>${pctS(c.var_share)}</td><td>${perN(c)}</td></tr>
+    ${timingRows(c.children || [], depth + 1, maxv)}`).join("");
+}
+function timingCard(S) {
+  const T = S.stats?.timing_tree;
+  if (!T) return `<div class="card"><h3>Loop timing</h3><div class="muted small">collecting ticks</div></div>`;
+  const maxv = Math.max(...T.stages.map(s => s.p90), 1);
+  const top = [...T.stages].sort((a, b) => (b.var_share ?? 0) - (a.var_share ?? 0))[0];
+  return `<div class="card"><h3>Loop timing <span class="sub">median ${fms(T.tick.med)} ms, 90% under ${fms(T.tick.p90)} ms, over ${T.ticks} ticks</span></h3>
+    <div class="jump">${T.stages.map((st_, i) => `<button data-jump="lt-${i}">${esc(st_.name)} <span class="faint">${fms(st_.med)}</span></button>`).join("")}</div>
+    ${top?.var_share != null ? `<div class="muted small" style="margin-bottom:6px">Most of the tick-to-tick swing: <b>${esc(top.name)}</b> (${pctS(top.var_share)}).</div>` : ""}
+    <div class="tscroll"><table class="grid lt"><tr><th>stage / method</th><th></th><th>now</th><th>median</th><th>p90</th><th title="median share of the median tick">of tick</th><th title="share of the tick-to-tick variation it explains: cov(method, tick) / var(tick)">of swing</th><th title="fitted ms per item of work it did (corners, points, cells, nodes)">per work</th></tr>
+    ${T.stages.map((st_, i) => `<tbody id="lt-${i}">${timingRows([st_], 0, maxv)}</tbody>`).join("")}</table></div>
+    <div class="faint small" style="margin-top:6px">ms. Bar: median, lighter to the 90th percentile. "of swing" adds up to 100% over the stages: a stage with a small median can still be what makes ticks slow.</div></div>`;
+}
+
+// ---- Why the plan changed (planner.PlanLog) ----
+function shownDecision(S) {
+  const ds = (S.drive?.decisions || []).filter(x => x.kind === "re-plan");
+  return ds.find(x => x.n === st.replanSel) || ds.at(-1);
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest?.("[data-replan]"); if (!b) return;
+  st.replanSel = +b.dataset.replan; if (st.S) { buildDynamic(st.S); renderSide(); }
+});
+const srcName = { tof: "ToF wall cells", objects: "camera obstacles", fog: "unknown-space guess" };
+function planCard(S) {
+  const d = S.drive; if (!d) return "";
+  const ds = d.decisions || [], sel = shownDecision(S), now = S.t;
+  const turnTxt = ok(d.turn_m_per_rad) ? `Turning costs ${(d.turn_m_per_rad * 100).toFixed(0)} cm of clear floor per radian beyond the 25° steering absorbs, ${d.moves && d.moves.turn >= 3 && d.moves.forward >= 3 ? `measured from the robot's own bursts (${d.moves.turn} turns, ${d.moves.forward} forward)` : `from the body width until 3 turns and 3 forward bursts are measured`}.` : "";
+  const way = (n, w, old) => `<tr><td>${n}</td><td class="num">${old ? `${w.cost_then ?? "–"} → <b>${w.cost_now}</b>` : `<b>${w.cost}</b>`}</td><td class="num">${w.length} m</td><td class="num">${w.turn_deg}°</td><td class="num">${pct(w.max_p)}</td><td>${old && w.blocked_at ? `<span class="tag warn">blocked at (${f(w.blocked_at[0])}, ${f(w.blocked_at[1])})</span>` : ""}</td></tr>`;
+  const culprit = c => `<tr><td class="num">(${f(c.xy[0])}, ${f(c.xy[1])})</td><td class="num">${pct(c.p_then)} → <b>${pct(c.p_now)}</b></td>
+    <td>${Object.entries(c.sources).filter(([, v]) => Math.abs(v[1] - v[0]) > 0.005).map(([k, v]) => `${srcName[k]} ${pct(v[0])} → ${pct(v[1])}`).join("<br>") || '<span class="faint">no source changed here</span>'}</td>
+    <td>${(c.tof_cells || []).slice(0, 3).map(t => `a ${t.d_mm ?? "–"} mm reading ${t.age_s != null ? ago(t.age_s) + " ago" : ""}: ${pct(t.p)} real, ${pct(t.within)} of its ${t.cells}-cell arc within reach (nearest ${Math.round(t.dist_m * 100)} cm), ${t.misses} beam${t.misses === 1 ? "" : "s"} through it since`).join("<br>")}
+        ${(c.objects || []).map(o => `obstacle at (${f(o.xy[0])}, ${f(o.xy[1])}): ${pct(o.p)} real, ± ${Math.round(o.sigma * 100)} cm, ${pct(o.here)} here`).join("<br>")}</td></tr>`;
+  return `<div class="card"><h3>Planner decisions <span class="sub">why the plan changed</span></h3>
+    <div class="muted small">Every tick the planner chooses afresh on the new map. When its way leaves the old one, the old way (from where the robot is now) is re-costed on the new map and the two are compared: cost = metres ÷ chance of getting through, plus the turn at the start. ${esc(turnTxt)}</div>
+    ${sel ? `<div class="status-line" style="margin-top:8px">${esc(sel.reason)}<br><span class="faint">${ago(now - sel.t)} ago · robot at (${f(sel.robot[0])}, ${f(sel.robot[1])}) facing ${sel.robot[2]}° · ToF ${sel.tof_mm ?? "–"} mm · unknown space taken as ${pct(sel.prior)} occupied</span></div>
+      <table class="events" style="margin-top:6px"><tr><th>way</th><th>cost then → now</th><th>length</th><th>turn first</th><th>worst cell</th><th></th></tr>
+        ${way("old (given up)", sel.old, true)}${way("new (taken)", sel.new, false)}</table>
+      ${sel.culprits?.length ? `<div class="sub-h">Where the old way got dearer</div><div class="tscroll"><table class="events"><tr><th>spot</th><th>hit chance</th><th>which source rose</th><th>evidence</th></tr>${sel.culprits.map(culprit).join("")}</table></div>`
+        : `<div class="faint small" style="margin-top:4px">Nothing on the old way got dearer: the robot moved or turned, and from there the new way is cheaper.</div>`}` : `<div class="faint small" style="margin-top:6px">No change of plan yet.</div>`}
+    ${ds.length ? `<div class="sub-h">Recent</div><table class="events">${[...ds].reverse().map(x => `<tr${x === sel ? ' class="sel"' : ""}><td class="num">${new Date(x.t * 1000).toLocaleTimeString()}</td><td>${esc(x.kind)}</td><td class="small">${esc((x.reason || "").slice(0, 120))}</td><td>${x.kind === "re-plan" ? `<button class="mini" data-replan="${x.n}">${x === sel ? "on map" : "show"}</button>` : ""}</td></tr>`).join("")}</table>` : ""}
+  </div>`;
+}
+
 function sideMission(S) {
   const d = S.drive, r = S.robot, lc = S.livecal || {}, m = S.metrics || {}, sp = S.space;
   const dist = d?.goal && r ? Math.hypot(d.goal[0] - r.pos[0], d.goal[1] - r.pos[1]) : null;
@@ -907,6 +996,7 @@ function sideMission(S) {
     <div class="status-line ${cls}">${esc(status)}${d?.plan ? `<br><span class="muted">${esc(d.plan)}</span>` : ""}</div>
     <div class="muted" style="margin-top:8px;font-size:12px">Click the floor in the map or a camera picture to send the robot there; right-click or <b>STOP</b> to stop.</div>
   </div>
+  ${planCard(S)}
   <div class="card"><h3>Accuracy <span class="sub">± one standard deviation</span></h3>
     <table class="kv">${accRows.map(([k, v, s]) => `<tr><td>${esc(k)}</td><td class="v">${esc(v)}${s ? `<span class="src">${esc(s)}</span>` : ""}</td></tr>`).join("")}</table>
     <div class="sub-h">Camera placement <span class="faint">(bundle-adjustment covariance)</span></div>
@@ -921,6 +1011,7 @@ function sideMission(S) {
     </div>
   </div>
   ${techCard(S)}
+  ${timingCard(S)}
   <div class="card"><h3>System</h3>
     <table class="kv">
       <tr><td>Map update every</td><td class="v">${ok(S.stats?.tick_s) ? S.stats.tick_s.toFixed(1) + " s" : "–"}<span class="src">processing ${S.stats?.proc_ms ?? "–"} ms</span></td></tr>
@@ -930,13 +1021,11 @@ function sideMission(S) {
   </div>`;
 }
 function sideDev(S) {
-  const tm = S.stats?.timing || {}, tot = Object.values(tm).reduce((a, b) => a + b, 0) || 1, maxv = Math.max(...Object.values(tm), 1);
   const L = S.link, th = S.threads || {}, lc = S.livecal || {}, cons = lc.scene?.consensus || {};
   const hz = S.hazard;
   return `
-  <div class="card"><h3>Loop timing <span class="sub">${tot} ms of ${ok(S.stats?.tick_s) ? (S.stats.tick_s * 1000).toFixed(0) : "–"} ms this tick</span></h3>
-    <div class="timing">${Object.entries(tm).map(([k, v]) => `<span class="muted">${esc(k)}</span><span class="bar"><span style="width:${100 * v / maxv}%"></span></span><span class="num" style="text-align:right">${v} ms</span>`).join("")}</div>
-  </div>
+  ${timingCard(S)}
+  ${planCard(S)}
   ${techCard(S)}
   <div class="card"><h3>Threads and links</h3>
     <table class="kv">

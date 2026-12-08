@@ -15,6 +15,7 @@ loop (2 Hz) skips pictures in between, and things fade `speed` times sooner in r
 import bisect
 import csv
 import glob
+import itertools
 import json
 import os
 import time
@@ -35,18 +36,29 @@ class Clock:
 
 
 class ReplayStream:
-    """Stands in for camstream.CamStream: latest() is the newest recorded picture taken by
-    now (in replayed time), stamped with its recorded frame time on the wall clock."""
+    """Stands in for camstream.CamStream: latest() is the newest recorded picture that the
+    live loop had by now (in replayed time), stamped with its recorded frame time on the
+    wall clock.
+
+    A picture is handed out when the live loop got it (its tick's time), not at its frame
+    time: on a slow link pictures reached the loop 2-6 s late (05:18, 7 Dec 2026). Handed out
+    at their frame time they looked fresh, so registration took a 'moving' keyframe from
+    two pictures 2 s apart while the robot moved 7 cm (cam1 13 px off), which the live run
+    had refused as stale."""
 
     def __init__(self, run, name, k, ticks, clock):
         self.name, self.run, self.k, self.clock = name, run, k, clock
         self.ticks = [(tk["frame_t"][k], tk["i"]) for tk in ticks if tk.get("frame_t")]
         self.times = [t for t, _ in self.ticks]
+        # when the live loop had each picture: its tick's time (never before the frame time)
+        self.avail = [max(tk.get("t", ft), ft) for tk, ft in
+                      ((tk, tk["frame_t"][k]) for tk in ticks if tk.get("frame_t"))]
+        self.avail = list(itertools.accumulate(self.avail, max))   # sorted for bisect
         self._cache = (None, None)
         self.fps = 0.0
 
     def latest(self):
-        j = bisect.bisect_right(self.times, self.clock.rec_now()) - 1
+        j = bisect.bisect_right(self.avail, self.clock.rec_now()) - 1
         if j < 0:
             return None, 0.0
         t, i = self.ticks[j]
@@ -65,7 +77,7 @@ class ReplayStream:
         return self.latest()
 
     def done(self):
-        return self.clock.rec_now() > self.times[-1] + 1.0
+        return self.clock.rec_now() > self.avail[-1] + 1.0
 
 
 class ReplayToF:

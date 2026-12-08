@@ -101,6 +101,23 @@ def edges_at(segs, p, near=4.0):
     return far[np.minimum(d0, d1) < near]
 
 
+def edges_at_many(segs, P, near=4.0):
+    """edges_at for many points at once: a list of (k, 2) arrays, one per row of P."""
+    P = np.asarray(P, float).reshape(-1, 2)
+    if len(segs) == 0 or len(P) == 0:
+        return [np.zeros((0, 2)) for _ in range(len(P))]
+    out = []
+    for a in range(0, len(P), 256):                    # in blocks, to bound memory
+        Q = P[a:a + 256, None, :]
+        d0 = np.linalg.norm(segs[None, :, 0] - Q, axis=2)
+        d1 = np.linalg.norm(segs[None, :, 1] - Q, axis=2)
+        close = np.minimum(d0, d1) < near
+        for r in range(len(Q)):
+            m = close[r]
+            out.append(np.where((d0[r, m] < d1[r, m])[:, None], segs[m, 1], segs[m, 0]))
+    return out
+
+
 def _angle(a, b):
     """Undirected image angle (deg) of the line a->b."""
     d = b - a
@@ -109,33 +126,56 @@ def _angle(a, b):
 
 def edge_filter(cand, c1, c2, segs1, segs2, tol_deg=8.0, vert_deg=8.0, need=1):
     """Keep pairs where >= `need` view-1 edges, lifted to 3D as vertical or horizontal
-    through X, project onto an edge seen at the view-2 corner."""
+    through X, project onto an edge seen at the view-2 corner.
+
+    Vectorised per pair (each view-1 edge's hypotheses projected together) and with each
+    corner's edges found once: the per-edge Python loop was 44% of the map step (~0.4 s a
+    tick on the 05:18 recording, 7 Dec 2026). Same decisions as before."""
     keep = np.zeros(len(cand["i"]), bool)
-    e1 = {}
+    e1, e2, nrm = {}, {}, {}
+    sin_v = np.sin(np.radians(vert_deg))
+    R2, t2, K2 = c2.R, c2.t, c2.K
+    ui, uj = np.unique(cand["i"]), np.unique(cand["j"])
+    near1 = dict(zip(ui.tolist(), edges_at_many(segs1, cand["p1"][ui]))) if len(ui) else {}
+    near2 = dict(zip(uj.tolist(), edges_at_many(segs2, cand["p2"][uj]))) if len(uj) else {}
     for k, (i, j, X) in enumerate(zip(cand["i"], cand["j"], cand["X"])):
         if i not in e1:
-            e1[i] = edges_at(segs1, cand["p1"][i])
-        far2 = edges_at(segs2, cand["p2"][j])
-        if len(e1[i]) == 0 or len(far2) == 0:
+            e1[i] = near1[int(i)]
+            # each edge's plane through camera 1: horizontal-edge direction, and the vertical
+            # if the plane contains it
+            dirs = []
+            for q in e1[i]:
+                n = c1.line_plane(cand["p1"][i], q)[:3]
+                h = np.cross(n, Z)
+                hs = [h] if np.linalg.norm(h) >= 1e-6 else []
+                if abs(n @ Z) < sin_v:
+                    hs.append(Z)
+                dirs.append(np.array([d / np.linalg.norm(d) for d in hs]).reshape(-1, 3))
+            nrm[i] = dirs
+        if j not in e2:
+            far2 = near2[int(j)]
+            e2[j] = _angle(cand["p2"][j], far2) if len(far2) else None
+        a2 = e2[j]
+        if len(e1[i]) == 0 or a2 is None:
             continue
-        a2 = _angle(cand["p2"][j], far2)
         matched = 0
-        for q in e1[i]:
-            n = c1.line_plane(cand["p1"][i], q)[:3]
-            hyps = [np.cross(n, Z)]                       # horizontal edge in that plane
-            if abs(n @ Z) < np.sin(np.radians(vert_deg)):
-                hyps.append(Z)                            # the plane contains the vertical
-            ok = False
-            for d in hyps:
-                if np.linalg.norm(d) < 1e-6:
-                    continue
-                uv, z = c2.project(np.array([X, X + 0.05 * d / np.linalg.norm(d)]))
-                if np.any(z <= 0):
-                    continue
-                pa = _angle(uv[0], uv[1])
-                diff = np.abs((a2 - pa + 90) % 180 - 90)
-                ok |= bool(np.any(diff < tol_deg))
-            matched += ok
+        for D in nrm[i]:
+            if not len(D):
+                continue
+            pts = np.vstack([X[None], X + 0.05 * D])            # X, then X + 5 cm along each hypothesis
+            xc = pts @ R2.T + t2
+            z = xc[:, 2]
+            if z[0] <= 0:
+                continue
+            uv = (xc @ K2.T)[:, :2] / z[:, None]
+            okz = z[1:] > 0
+            if not okz.any():
+                continue
+            pa = _angle(uv[0], uv[1:][okz])
+            diff = np.abs((a2[None, :] - pa[:, None] + 90) % 180 - 90)
+            matched += bool((diff < tol_deg).any())
+            if matched >= need:
+                break
         keep[k] = matched >= need
     return keep
 
