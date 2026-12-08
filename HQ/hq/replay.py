@@ -115,7 +115,26 @@ def open_replay(cfg, run, cams, speed=1.0, start_s=0.0):
     for c in cams:
         c.undistort = lambda img: img          # recorded pictures are already undistorted
     stamp = os.path.basename(os.path.normpath(run))
-    tof_path = os.path.join(cfg["root"], cfg.get("tof", {}).get("log_dir", "logs"), f"tof_{stamp}.csv")
+    log_dir = os.path.join(cfg["root"], cfg.get("tof", {}).get("log_dir", "logs"))
+    tof_path = os.path.join(log_dir, f"tof_{stamp}.csv")
+    if not os.path.exists(tof_path):
+        # the ToF log is opened just before the recording, so its stamp can be a second or
+        # two earlier (8 Dec 2026: tof_..._125030.csv for recordings/..._125031)
+        from datetime import datetime
+        try:
+            t_run = datetime.strptime(stamp, "%Y%m%d_%H%M%S")
+            near = []
+            for p in glob.glob(os.path.join(log_dir, "tof_*.csv")):
+                try:
+                    dt = abs((datetime.strptime(os.path.basename(p)[4:-4], "%Y%m%d_%H%M%S") - t_run).total_seconds())
+                except ValueError:
+                    continue
+                if dt <= 5:
+                    near.append((dt, p))
+            if near:
+                tof_path = min(near)[1]
+        except ValueError:
+            pass
     tof = ReplayToF(tof_path, clock)
     dur = ticks[-1]["t"] - ticks[0]["t"]
     print(f"replaying {run}: {len(ticks)} ticks, {dur / 60:.1f} min of run time at {speed:g}x "

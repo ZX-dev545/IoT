@@ -13,6 +13,7 @@ never waits for the loop, and the loop never waits for a browser (7 Dec 2026).
 - GET /log.json: the last lines HQ printed (for the dashboard's developer view).
 - POST /goal {x, y} or {clear: true}: taken by the loop on its next tick.
 - POST /stop: stops the robot at once, from this thread (on_stop), then clears the goal.
+- POST /cameras {"may_move": bool}: switches the "cameras may move" assumption (taken by the main loop).
 """
 import json
 import os
@@ -95,12 +96,14 @@ class SceneServer:
                         srv._posts.append(("/goal", dict(clear=True)))
                     self._send(204)
                     return
-                if self.path != "/goal":
+                if self.path not in ("/goal", "/cameras"):
                     self._send(404)
                     return
                 try:
                     data = json.loads(raw or b"{}")
-                    if not data.get("clear"):
+                    if self.path == "/cameras":
+                        data = dict(may_move=bool(data["may_move"]))
+                    elif not data.get("clear"):
                         data = dict(x=float(data["x"]), y=float(data["y"]))
                 except (ValueError, KeyError, TypeError):
                     self._send(400)

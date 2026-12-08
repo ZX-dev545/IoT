@@ -61,7 +61,7 @@ def _rz(a):
 
 class LiveCal:
     def __init__(self, cfg, cams, still_px=1.0, still_frames=2, new_px=25.0, new_deg=20.0,
-                 moved_px=8.0, max_stops=80, log=print):
+                 moved_px=8.0, max_stops=80, may_move=False, log=print):
         r = cfg["robot"]
         self.s = r["marker_mm"] / 1000
         self.h = r["marker_height_mm"] / 1000
@@ -99,7 +99,28 @@ class LiveCal:
         self.flip_pending = {}
         self.scene_gen = 0
         self.moved = []                             # cameras forgotten since the app last looked
+        # Can a camera move during the run? Off (the default): the cameras are taken to stay
+        # where they are, so what the placement passes find is ADDED UP (a corner pair seen
+        # again at the same pixels is the same evidence and counts once) and the poses settle.
+        # On: each pass replaces the last, and a camera that disagrees is re-placed. With it on
+        # and nothing moving, the poses wandered 0.8 deg a pass between the two cameras (8 Dec
+        # 2026, robot off): each pass matched a different handful of corners, and matching with
+        # a 2 px band lost half the true corner pairs (4.6 -> 8.7 per tick with poses held).
+        self.may_move = bool(may_move)
+        self.move_warning = None                    # still cameras that seem to disagree: said, not acted on
+        self._vert_seen = [np.zeros((0, 3)) for _ in cams]   # every vertical-edge normal taken so far
         self._obj = np.c_[_marker_local(self.s), np.zeros(4)].astype(np.float64)
+
+    def set_may_move(self, flag):
+        """Switch the 'cameras may move' assumption (dashboard, or --cameras-may-move)."""
+        with self.lock:
+            flag = bool(flag)
+            if flag != self.may_move:
+                self.may_move = flag
+                self.move_warning = None
+                self.log("[livecal] cameras may move: " + ("ON - each placement pass replaces the last; "
+                         "a camera that disagrees is re-placed" if flag else
+                         "OFF - cameras taken as still: placement evidence adds up, poses settle"))
 
     def fix(self):
         """Use the poses already in the cameras (from `hq extrinsics`) and don't re-estimate."""
@@ -213,7 +234,8 @@ class LiveCal:
                            for c, sg in zip(self.cams, self.sigma)},
                     views_per_cam={c.name: sum(st["obs"][k] is not None for st in self.stops)
                                    for k, c in enumerate(self.cams)},
-                    scene=self.scene_status(), evidence=getattr(self, "evidence", None))
+                    scene=self.scene_status(), evidence=getattr(self, "evidence", None),
+                    may_move=self.may_move, move_warning=self.move_warning)
 
     # ------------------------------------------------------------------ keyframes
     def _is_new(self, corners):
@@ -437,6 +459,16 @@ class LiveCal:
                 bad.append((k, e))
         if not bad:
             self.strikes = [0] * self.n
+            self.move_warning = None
+            return
+        if not self.may_move:
+            k, e = max(bad, key=lambda b_: b_[1])
+            who = self.cams[k].name if len(reg) >= 3 and len(bad) == 1 else "the cameras"
+            msg = (f"{who} disagree{'s' if who != 'the cameras' else ''} with the fit by {e:.0f} px. Cameras are "
+                   f"taken as still, so nothing is re-placed: if one was moved, switch 'cameras may move' on")
+            if msg.split(" by ")[0] != (self.move_warning or "").split(" by ")[0]:
+                self.log("[livecal] " + msg)
+            self.move_warning = msg
             return
         if len(reg) >= 3 and len(bad) == 1:
             k, e = bad[0]
@@ -490,7 +522,12 @@ class LiveCal:
         if getattr(self, "fixed", False) or res is None or gen != self.scene_gen:
             return False
         with self.lock:
-            self.scene = dict(res, pair_ok=[np.ones(len(p[2]), bool) for p in res["pairs"]])
+            if not self.may_move and self.scene is not None:
+                self.scene = self._merge_scene(self.scene, res)
+            else:
+                self.scene = dict(res, pair_ok=[np.ones(len(p[2]), bool) for p in res["pairs"]])
+            before = ([c.R.copy() for c in self.cams], [c.centre.copy() for c in self.cams],
+                      list(self.registered), list(self.sheet_flip), self.version)
             self._decide_flips(res.get("flip_check") or {})
             if any(self.registered):
                 self._sheet_init()
@@ -498,8 +535,91 @@ class LiveCal:
                 self._bundle_adjust()
                 self._trusted = [r and (self.chi is not None and self.chi <= 3.0) or t
                                  for r, t in zip(self.registered, getattr(self, "_trusted", [False] * self.n))]
-                self.version += 1
+                # Still cameras: a refit on (nearly) the same evidence moves the poses by a hair.
+                # Only a real change counts as new poses (each one rebuilds the floor mapping
+                # between the cameras, 1.5-7 s).
+                if self.may_move or self.version != before[4] or self._poses_moved(before):
+                    self.version += 1
         return True
+
+    def _poses_moved(self, before, deg=0.05, m=0.005):
+        Rs, Cs, reg, flips, _ = before
+        if reg != self.registered or flips != self.sheet_flip:
+            return True
+        for c, R0, C0 in zip(self.cams, Rs, Cs):
+            a = np.degrees(np.arccos(np.clip((np.trace(R0.T @ c.R) - 1) / 2, -1, 1)))
+            if a > deg or np.linalg.norm(c.centre - C0) > m:
+                return True
+        return False
+
+    def _merge_scene(self, old, new, tol_px=1.5, max_pairs=600, max_vert=200, sheet_n=20):
+        """Still cameras: add a placement pass's evidence to what is known instead of replacing
+        it. The pictures don't move, so the same thing is found at the same pixels:
+        - corner pairs: one seen again (both views within tol_px of a known pair) is the same
+          evidence and isn't added again; a pair the fit has rejected stays rejected;
+        - the sheet: its corners are averaged over passes (up to sheet_n), at the same noise
+          (repeat looks at one picture aren't independent); kept if a pass misses it;
+        - vertical edges: a normal not seen before is added; one seen before is either kept
+          already or was rejected by the fit.
+        Everything else (the placement search's own result, display) is the new pass's."""
+        out = dict(new)
+        # corner pairs, per camera pair
+        old_by = {(p[0], p[1]): (p, ok) for p, ok in zip(old["pairs"], old["pair_ok"])}
+        new_by = {(p[0], p[1]): p for p in new["pairs"]}
+        pairs, oks = [], []
+        for key in sorted(set(old_by) | set(new_by)):
+            if key in old_by:
+                (a, b, U1, U2, band), ok = old_by[key]
+                U1, U2, ok = np.asarray(U1, float).reshape(-1, 2), np.asarray(U2, float).reshape(-1, 2), ok.copy()
+            else:
+                (a, b), U1, U2, ok, band = key, np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0, bool), None
+            if key in new_by:
+                _, _, n1, n2, band = new_by[key]
+                n1, n2 = np.asarray(n1, float).reshape(-1, 2), np.asarray(n2, float).reshape(-1, 2)
+                if len(U1) and len(n1):
+                    d = np.maximum(np.linalg.norm(n1[:, None] - U1[None], axis=2),
+                                   np.linalg.norm(n2[:, None] - U2[None], axis=2))
+                    fresh = d.min(1) >= tol_px
+                else:
+                    fresh = np.ones(len(n1), bool)
+                U1, U2 = np.vstack([U1, n1[fresh]]), np.vstack([U2, n2[fresh]])
+                ok = np.r_[ok, np.ones(int(fresh.sum()), bool)]
+            if len(U1) > max_pairs:                       # oldest go first
+                U1, U2, ok = U1[-max_pairs:], U2[-max_pairs:], ok[-max_pairs:]
+            pairs.append((a, b, U1, U2, band))
+            oks.append(ok)
+        out["pairs"], out["pair_ok"] = pairs, oks
+        # the sheet
+        out["sheet"] = list(new["sheet"])
+        for k in range(self.n):
+            o, n_ = old["sheet"][k], new["sheet"][k]
+            if n_ is None:
+                out["sheet"][k] = o
+            elif o is not None and np.shape(o["px"]) == np.shape(n_["px"]) and \
+                    np.allclose(o["obj"], n_["obj"]) and np.abs(np.asarray(o["px"]) - n_["px"]).max() < 5.0:
+                c = min(o.get("n_avg", 1), sheet_n - 1)
+                s_ = dict(n_)
+                s_["px"] = (np.asarray(o["px"], float) * c + np.asarray(n_["px"], float)) / (c + 1)
+                if o.get("px_alt") is not None and n_.get("px_alt") is not None and \
+                        np.shape(o["px_alt"]) == np.shape(n_["px_alt"]):
+                    s_["px_alt"] = (np.asarray(o["px_alt"], float) * c + np.asarray(n_["px_alt"], float)) / (c + 1)
+                s_["n_avg"] = c + 1
+                out["sheet"][k] = s_
+        # vertical edges
+        out["vert"] = list(new["vert"])
+        for k in range(self.n):
+            o, n_ = old["vert"][k], new["vert"][k]
+            N = np.zeros((0, 3)) if o is None else np.asarray(o[0]).reshape(-1, 3)
+            S = np.zeros(0) if o is None else np.asarray(o[1]).ravel()
+            if n_ is not None and len(n_[0]):
+                nn, ns = np.asarray(n_[0]).reshape(-1, 3), np.asarray(n_[1]).ravel()
+                seen = self._vert_seen[k]
+                fresh = np.ones(len(nn), bool) if not len(seen) else \
+                    (np.abs(nn @ seen.T).max(1) < np.cos(np.radians(0.3)))
+                N, S = np.vstack([N, nn[fresh]])[-max_vert:], np.r_[S, ns[fresh]][-max_vert:]
+                self._vert_seen[k] = np.vstack([seen, nn[fresh]])[-4 * max_vert:]
+            out["vert"][k] = (N, S) if len(N) or o is not None else n_
+        return out
 
     def _decide_flips(self, checks, margin=1.5, min_gap=4):
         """Settle a provisional sheet orientation (flip_pending) by the scene pass's placement

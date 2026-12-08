@@ -287,7 +287,7 @@ class DynamicObstacles:
         return self._H[key]
 
     def update(self, c1, c2, g1, g2, t, robot_masks=(None, None), version=0, lo=None, hi=None,
-               pose_px=(0.0, 0.0), segs=None, epi_px=2.0, plane_pairs=None, frames=None):
+               pose_px=(0.0, 0.0), segs=None, epi_px=2.0, plane_pairs=None, frames=None, junctions=None, replace_px=2.0):
         """One tick. g1, g2: undistorted grey images. robot_masks: uint8 per view (nonzero =
         robot), or None. version: bump when camera poses change (floor mappings are cached).
         lo, hi: working volume, if it changed. pose_px: how far (px) each camera's projections
@@ -302,6 +302,11 @@ class DynamicObstacles:
         (8 Dec 2026, tick 91: the loop ran twice on one pair of frames and six corners, three
         of them mismatches, became 84% obstacles at once; in the replay the same happened
         with one camera's new picture against the other's old one).
+        junctions: None, or per view (points (n, 2), arms (m, 2, 2)): points where edges meet
+        (found, or inferred by carrying an edge on to its crossing: junctions.py), added to the
+        corner candidates inside the search mask; their arms (junction -> far end of each edge
+        meeting there) join the segments the edge test looks at, so an inferred corner has its
+        edges right at it.
         Returns the 3D points accepted this tick."""
         if lo is not None:
             self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
@@ -349,7 +354,15 @@ class DynamicObstacles:
             floors.append(floor)
         _fs.__exit__(None, None, None)
         with span("corner candidates on epipolar lines") as s_:
-            cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi, epi_px=epi_px)
+            extra = None
+            if junctions is not None:
+                def in_mask(P, m):
+                    P = np.asarray(P, float).reshape(-1, 2)
+                    u_ = np.clip(np.round(P[:, 0]).astype(int), 0, m.shape[1] - 1)
+                    v_ = np.clip(np.round(P[:, 1]).astype(int), 0, m.shape[0] - 1)
+                    return P[m[v_, u_] > 0]
+                extra = (in_mask(junctions[0][0], masks[0]), in_mask(junctions[1][0], masks[1]))
+            cand = cf.candidates(c1, g1, masks[0], c2, g2, masks[1], self.lo, self.hi, epi_px=epi_px, extra=extra, replace_px=replace_px)
             s_["n"] = len(cand["X"])
         counts = [int(len(cand["X"]))]                   # survivors of each filter, for the dashboard
         with span("filter: floor residual", n=len(cand["X"])):
@@ -357,6 +370,9 @@ class DynamicObstacles:
         counts.append(int(keep.sum()))
         if segs is None:
             segs = (cf.segments(g1), cf.segments(g2))
+        if junctions is not None:
+            segs = tuple(np.concatenate([np.asarray(s_, float).reshape(-1, 2, 2), np.asarray(j_[1], float).reshape(-1, 2, 2)])
+                         for s_, j_ in zip(segs, junctions))
         if keep.any():
             with span("filter: edge directions", n=int(keep.sum())):
                 e = cf.edge_filter(_pairs(cand, keep), c1, c2, segs[0], segs[1])

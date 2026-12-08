@@ -37,6 +37,7 @@ class AutoDrive:
         self.last_seen = 0.0
         self.last_ack = None
         self.bursts = []                 # (start, end) of recent commanded motion
+        self.n_bursts = 0                # bursts commanded so far: the same count = the robot hasn't moved
         # What a burst really does, measured from the cameras' pose before and after it (no
         # calibration: learnt while driving). Until a few of each are seen: a turning burst
         # is half as long as a forward one at the same wheel speed, so it turns each wheel
@@ -238,6 +239,7 @@ class AutoDrive:
                 ack = self.link.drive(-self.speed, -self.speed, ms=int(1000 * self.burst_s))
                 self.last_ack, self.busy_until = ack, time.time() + self.burst_s
                 self.bursts = [b for b in self.bursts if b[1] > now - 10] + [(now, self.busy_until)]
+                self.n_bursts += 1
                 self.status = "backing off: too close to something to turn here"
                 return
             s = self.speed * np.sign(err)                # + = turn left (anticlockwise)
@@ -257,6 +259,7 @@ class AutoDrive:
         self.last_ack = ack
         self.busy_until = time.time() + dur
         self.bursts = [b for b in self.bursts if b[1] > now - 10] + [(now, self.busy_until)]
+        self.n_bursts += 1
         if ack is not None and not ack.refused:
             self._pending = ("turn" if what == "turning" else "forward", marker, yaw, self.busy_until)
         if ack is None:

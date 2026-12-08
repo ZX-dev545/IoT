@@ -45,6 +45,10 @@ def main():
     p.add_argument("--no-windows", action="store_true", help=argparse.SUPPRESS)   # the default now
     p.add_argument("--fixed", action="store_true", help="use the saved extrinsics instead of live registration")
     p.add_argument("--record", action="store_true", help="save frames and scene data to recordings/")
+    p.add_argument("--cameras-may-move", action="store_true",
+                   help="expect cameras to be moved during the run (default: taken as still; switchable in the dashboard)")
+    p.add_argument("--no-robot", action="store_true",
+                   help="robot powered off: the cameras still see its (printed) marker, but nothing drives")
     p.add_argument("--hull", action="store_true",
                    help="older silhouette visual hull instead of the dynamic obstacle map (needs `hq background`)")
     p = sub.add_parser("replay", help="a recorded run through the current code, in the viewer")
@@ -53,6 +57,8 @@ def main():
     p.add_argument("--start", type=float, default=0.0, metavar="MIN", help="start this many minutes in")
     p.add_argument("--poses", metavar="JSON", help="camera poses (R, t, sigma per camera) instead of live registration")
     p.add_argument("--windows", action="store_true", help="also open HQ's OpenCV windows (slower)")
+    p.add_argument("--cameras-may-move", action="store_true",
+                   help="treat the cameras as possibly moving (default: still)")
     p = sub.add_parser("video"); p.add_argument("dir", nargs="?", help="a recordings/ folder (default: latest)")
     p.add_argument("--fps", type=float); p.add_argument("--raw", action="store_true", help="plain frames, no mask overlay")
     sub.add_parser("drive")
@@ -88,12 +94,15 @@ def main():
         background(cfg)
     elif a.cmd == "run":
         from .app import run
-        run(cfg, debug=a.debug, fixed=a.fixed, record=a.record, hull=a.hull, windows=a.windows and not a.no_windows)
+        if a.no_robot:
+            cfg["robot"]["host"] = None
+        run(cfg, debug=a.debug, fixed=a.fixed, record=a.record, hull=a.hull, windows=a.windows and not a.no_windows,
+            cameras_may_move=a.cameras_may_move)
     elif a.cmd == "replay":
         from .app import run
         from .replay import latest_recording
         run(cfg, replay=a.dir or latest_recording(cfg["root"]), speed=a.speed, start_s=60 * a.start,
-            poses=a.poses, windows=a.windows)
+            poses=a.poses, windows=a.windows, cameras_may_move=a.cameras_may_move)
     elif a.cmd == "video":
         from .record import make_video, latest_recording
         make_video(a.dir or latest_recording(cfg["root"]), fps=a.fps, kind="raw" if a.raw else "dbg")

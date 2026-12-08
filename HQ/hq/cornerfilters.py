@@ -40,10 +40,22 @@ Z = np.array([0, 0, 1.0])
 
 
 def candidates(c1, g1, m1, c2, g2, m2, lo, hi, epi_px=2.0, min_z=0.02, max_n=2000,
-               quality=0.005, min_dist=4):
-    """All epipolar-consistent pairs inside the working volume."""
+               quality=0.005, min_dist=4, extra=None, replace_px=2.0):
+    """All epipolar-consistent pairs inside the working volume. extra: (P1, P2) more points
+    per view (junctions where edges meet, junctions.py), added to the detected corners; those
+    within replace_px of a detected corner replace it (a junction is located from its lines)."""
     p1 = detect_corners(g1, m1, max_n, quality, min_dist)
     p2 = detect_corners(g2, m2, max_n, quality, min_dist)
+    if extra is not None:
+        def add(p, q):
+            q = np.asarray(q, float).reshape(-1, 2)
+            if not len(q):
+                return p
+            if len(p):
+                d = np.linalg.norm(p[:, None] - q[None], axis=2).min(1)
+                p = p[d >= replace_px]
+            return np.vstack([p.reshape(-1, 2), q])
+        p1, p2 = add(p1, extra[0]), add(p2, extra[1])
     out = dict(p1=p1, p2=p2, i=np.zeros(0, int), j=np.zeros(0, int), X=np.zeros((0, 3)))
     if len(p1) == 0 or len(p2) == 0:
         return out
@@ -78,12 +90,19 @@ def floor_filter(cand, res1, res2, tau=0.12):
 
 # --- edge directions (Manhattan) ----------------------------------------------------------
 
-def segments(gray, min_len=12):
-    # one detector per thread: the scene thread (scene.py) runs LSD alongside the main loop,
-    # and a shared detector crashes (assertion in region2rect, 6 Dec 2026)
-    lsd = getattr(_tls, "lsd", None)
+def segments(gray, min_len=12, quant=2.0, density=0.7):
+    """LSD segments. quant (gradient quantisation bound) and density (share of aligned pixels
+    a segment's rectangle needs) set how faint an edge may be: OpenCV's defaults are 2.0 and
+    0.7; 1.0 and 0.5 find 1.7-2x the edge length that recurs in a still scene, on the mean of
+    8 frames, with 5-6% one-offs (8 Dec 2026, edge_checks_20261208/edge_sensitivity.py)."""
+    # one detector per thread and setting: the scene thread (scene.py) runs LSD alongside the
+    # main loop, and a shared detector crashes (assertion in region2rect, 6 Dec 2026)
+    cache = getattr(_tls, "lsd", None)
+    if not isinstance(cache, dict):
+        cache = _tls.lsd = {}
+    lsd = cache.get((quant, density))
     if lsd is None:
-        lsd = _tls.lsd = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD)
+        lsd = cache[quant, density] = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD, 0.8, 0.6, quant, 22.5, 0.0, density, 1024)
     s = lsd.detect(gray)[0]
     if s is None:
         return np.zeros((0, 2, 2))

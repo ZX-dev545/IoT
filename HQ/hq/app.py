@@ -476,7 +476,11 @@ def agreed_pair(lc, cams, i, j):
     the winner's relative pose to camera i (consensus.py; about 0.5 deg between passes,
     where each camera's own placement may still be several degrees unsure). Corners are
     matched through this pair, so the epipolar test is as tight as the relative pose is.
-    Falls back to the cameras as placed."""
+    Falls back to the cameras as placed. With the cameras taken as still (lc.may_move off),
+    the cameras as placed ARE the settled answer (fitted to every corner pair found so far),
+    and each pass's own pick wobbles by ~0.1-0.5 deg, so the placed cameras are used."""
+    if not getattr(lc, "may_move", True):
+        return cams[i], cams[j]
     cons = (lc.scene or {}).get("consensus") or {}
     r = cons.get((i, j))
     if r is None or r["ambiguous"]:
@@ -591,10 +595,13 @@ def _cam_info(cams):
 
 
 def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, speed=1.0, start_s=0.0,
-        poses=None, windows=True):
+        poses=None, windows=True, cameras_may_move=False):
     cams = load_cameras(cfg, need_pose=fixed)       # intrinsics only, unless using saved poses
     names = [c.name for c in cams]
-    lc = LiveCal(cfg, cams)
+    lc = LiveCal(cfg, cams, may_move=cameras_may_move)
+    print("cameras may move: " + ("on (each placement pass replaces the last; a camera that disagrees "
+          "is re-placed)" if cameras_may_move else "off (cameras taken as still: placement evidence adds "
+          "up; switch it on in the dashboard before moving a camera)"))
     if poses:                   # replay with camera poses HQ found itself in another run
         P = json.load(open(poses))
         for c in cams:
@@ -860,6 +867,10 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 if np.all(z > 0):
                     cv2.fillConvexPoly(rp, cv2.convexHull(uv.astype(np.int32)), 255)
 
+        # --- the 'cameras may move' switch, from the dashboard ---
+        for d_ in server.take_posts("/cameras"):
+            lc.set_may_move(d_["may_move"])
+
         # --- goals clicked in the viewer (applied here, on the loop's thread) ---
         for g in server.take_posts("/goal") + [_clicks.pop(0) for _ in list(_clicks)]:
             if auto is not None:
@@ -899,7 +910,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 if not (auto is not None and auto.driven_between(min(stamps), max(stamps))):
                     with span("robot body clears space"):
                         dyn.add_robot_box(now, robot["centre"], robot["yaw"], body_m, rsig)
-                        tofmap.body(robot["centre"][:2], robot["yaw"], body_m, rsig)
+                        tofmap.body(robot["centre"][:2], robot["yaw"], body_m, rsig,
+                                    motion=auto.n_bursts if auto is not None else None)
                 if tof_rx is not None and near:
                     from .tof import sensor_ray
                     d_full = float(np.median([r["d"] for r in near])) / 1000
@@ -909,7 +921,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                                          np.radians(tcfg["model_half_angle_deg"]), rsig)
                     # where it ended: the sensor's own map, once per distinct pose (tofmap.py)
                     with span("ToF wall map (hits, misses)"):
-                        tofmap.observe(o, u, d_full, rsig)
+                        tofmap.observe(o, u, d_full, rsig, motion=auto.n_bursts if auto is not None else None)
             with span("points and confidence") as s_:
                 P, conf = dyn.points_conf(now)
                 s_["n"] = len(P)

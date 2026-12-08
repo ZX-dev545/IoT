@@ -40,66 +40,82 @@ def _hom(p):
     return np.c_[p, np.ones(len(p))]
 
 
-def _join(s, ang_deg=3.0, off_px=1.5, gap_px=8.0):
-    """Join collinear pieces of one edge (the detector breaks an edge where its contrast dips):
-    two segments within ang_deg of each other, each's ends within off_px of the other's line
-    and the gap between them under gap_px, are one edge; chains of them become one segment
-    from the extreme ends. All pairs are tested at once, then grouped (union-find)."""
-    n = len(s)
-    if n < 2:
-        return s
+def _join_pairs(s, ang_deg, off_px, gap_px):
+    """Candidate joins: (i, j, residual, merged segment) for pairs whose four ends lie within
+    off_px of the line through the outermost two, with a gap under gap_px."""
     a, b = s[:, 0], s[:, 1]
     d = b - a
     L = np.linalg.norm(d, axis=1)
     u = d / np.maximum(L, 1e-9)[:, None]
-    nrm = np.stack([-u[:, 1], u[:, 0]], 1)
-    par = np.abs(u @ u.T) > np.cos(np.radians(ang_deg))
-    # offsets of j's two ends from i's line, and j's ends along i
-    off0 = np.abs(((a[None] - a[:, None]) * nrm[:, None]).sum(-1))
-    off1 = np.abs(((b[None] - a[:, None]) * nrm[:, None]).sum(-1))
-    t0 = ((a[None] - a[:, None]) * u[:, None]).sum(-1)
-    t1 = ((b[None] - a[:, None]) * u[:, None]).sum(-1)
-    tmin, tmax = np.minimum(t0, t1), np.maximum(t0, t1)
-    close = (tmin < L[:, None] + gap_px) & (tmax > -gap_px)
-    ok = par & (off0 < off_px) & (off1 < off_px) & close
-    ok &= ok.T
-    np.fill_diagonal(ok, False)
-    root = list(range(n))
-
-    def find(x):
-        while root[x] != x:
-            root[x] = root[root[x]]
-            x = root[x]
-        return x
-    for i, j in zip(*np.nonzero(np.triu(ok))):
-        root[find(i)] = find(j)
-    groups = {}
-    for i in range(n):
-        groups.setdefault(find(i), []).append(i)
-    out = []
-    for g in groups.values():
-        if len(g) == 1:
-            out.append(s[g[0]])
-            continue
-        k = g[int(np.argmax(L[g]))]                          # the longest piece's direction
-        pts = np.vstack([s[g, 0], s[g, 1]])
-        tt = (pts - a[k]) @ u[k]
-        out.append(np.array([pts[np.argmin(tt)], pts[np.argmax(tt)]]))
-    return np.array(out).reshape(-1, 2, 2)
+    I, J = np.nonzero(np.triu(np.abs(u @ u.T) > np.cos(np.radians(ang_deg)), 1))
+    if not len(I):
+        return I, J, np.zeros(0), np.zeros((0, 2, 2))
+    E = np.stack([a[I], b[I], a[J], b[J]], 1)                 # (m, 4, 2)
+    t = ((E - a[I][:, None]) * u[I][:, None]).sum(-1)
+    r = np.arange(len(I))
+    A = E[r, np.argmin(t, 1)]
+    B = E[r, np.argmax(t, 1)]
+    dAB = B - A
+    nAB = np.stack([-dAB[:, 1], dAB[:, 0]], 1) / np.maximum(np.linalg.norm(dAB, axis=1), 1e-9)[:, None]
+    res = np.abs(((E - A[:, None]) * nAB[:, None]).sum(-1)).max(1)
+    ti = np.sort(t[:, :2], 1)
+    tj = np.sort(t[:, 2:], 1)
+    gap = np.maximum(tj[:, 0] - ti[:, 1], ti[:, 0] - tj[:, 1])   # < 0 where they overlap
+    ok = (res < off_px) & (gap < gap_px)
+    return I[ok], J[ok], res[ok], np.stack([A, B], 1)[ok]
 
 
-def detect(g, up=2, clahe=True, join=True, min_len=12):
+def _join(s, ang_deg=8.0, off_px=2.0, gap_px=40.0):
+    """Join collinear pieces of one edge (the detector breaks an edge where its contrast dips).
+    Two segments are pieces of one edge when all four of their ends lie within off_px of the
+    line through the outermost two, and the gap between them is under gap_px. (Until 8 Dec 2026
+    this asked for directions within 3 deg and the other piece's ends within 1.5 px of each
+    one's own line. A short piece's direction is poor: 1 px of end noise on 18 px is 3 deg, so
+    on the real frames 40% of the ends that met nothing had a piece carrying on 1.1 px off the
+    line, 2.3 deg across, that was never joined.) ang_deg only prunes pairs that obviously
+    differ. Joined greedily, closest fit first, a segment at most once per round, and the
+    joined segment tested again next round: a gentle curve (the robot's rim) stops growing
+    where its ends leave the line, instead of being chained into one straight edge."""
+    s = np.asarray(s, float).reshape(-1, 2, 2)
+    for _ in range(12):
+        if len(s) < 2:
+            break
+        I, J, res, M = _join_pairs(s, ang_deg, off_px, gap_px)
+        if not len(I):
+            break
+        used = np.zeros(len(s), bool)
+        merged = []
+        for k in np.argsort(res):
+            i, j = I[k], J[k]
+            if used[i] or used[j]:
+                continue
+            used[i] = used[j] = True
+            merged.append(M[k])
+        s = np.concatenate([s[~used], np.array(merged)])
+    return s
+
+
+# LSD thresholds. 1.0 and 0.5 find 1.7-2x the real edge length of OpenCV's defaults (2.0, 0.7)
+# on averaged frames, and edges end at junctions far more often (narrative section 46), but
+# give 1.7x the segments, and finding and pairing junctions then took a placement pass from
+# ~15 s to minutes (2 passes in 8 minutes of replay, against 31; 8-9 Dec 2026). Defaults kept
+# until junction finding is faster; pass quant/density to detect() or segments() to use them.
+LSD_QUANT, LSD_DENSITY = 2.0, 0.7
+LSD_SENSITIVE = dict(quant=1.0, density=0.5)
+
+
+def detect(g, up=2, clahe=True, join=True, min_len=12, join_gap=40.0, quant=LSD_QUANT, density=LSD_DENSITY):
     """Line segments with some preprocessing: contrast equalised locally (CLAHE: faint and
-    shadowed edges), the picture doubled (edges of small things, like the sheet's 10-15 px
+    shadowed edges), LSD tuned for faint edges (quant, density), the picture doubled (edges of small things, like the sheet's 10-15 px
     squares, get enough pixels), and collinear pieces joined. Pixel coordinates of g."""
     h = g
     if clahe:
         h = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(h)
     if up > 1:
         h = cv2.resize(h, None, fx=up, fy=up, interpolation=cv2.INTER_CUBIC)
-    s = cf.segments(h, min_len * up) / up
+    s = cf.segments(h, min_len * up, quant=quant, density=density) / up
     if join and len(s):
-        s = _join(s)
+        s = _join(s, gap_px=join_gap)
     return s
 
 
@@ -204,9 +220,13 @@ def find(segs, cut, g=None):
             short_j = max(END_PX, GAP_FRAC * L[j])
             if (tj < -short_j and not _continues(gf, segs[j], a[j], X)) or                     (tj > L[j] + short_j and not _continues(gf, segs[j], b[j], X)):
                 continue
-            if tj < G[j]:
+            # which end of j the crossing is at, or neither (T: j passes through). Judged with
+            # j's short gap, not the bridging one: with an image, the bridging gap is 0.6 of the
+            # length, more than half, so every crossing counted as an end and no T was ever
+            # found (8 Dec 2026)
+            if tj < short_j:
                 ej = 0
-            elif tj > L[j] - G[j]:
+            elif tj > L[j] - short_j:
                 ej = 1
             else:
                 ej = -1
@@ -231,6 +251,106 @@ def find(segs, cut, g=None):
     for o in out:
         del o["pts"]
     return out
+
+
+EXT_PX = 60.0         # an edge that meets nothing is carried on along its line at most this far ...
+EXT_FRAC = 1.0        # ... or this fraction of its own length, if less
+
+
+def free_ends(segs, cut, J):
+    """(segment, end) pairs that end in the picture and meet nothing: no junction holds them as
+    an end, and they are not cut. A segment passing through a junction (T) still has two free
+    ends of its own."""
+    held = {(s_, e) for j in J for s_, e in j["lines"] if e >= 0}
+    return [(i, e) for i in range(len(segs)) for e in (0, 1) if not cut[i, e] and (i, e) not in held]
+
+
+def extend(segs, cut, J, g=None, max_px=EXT_PX, max_frac=EXT_FRAC):
+    """Close edges that meet nothing (8 Dec 2026). An edge in the room is where two faces meet,
+    so it ends where it meets another edge; an end that meets nothing in the picture is an edge
+    whose last part is too faint to detect (a dark corner, low contrast), not an edge that stops.
+    Each free end is carried on along its own line to the first crossing with another edge
+    (at least MIN_ANGLE across): either with that edge itself (within its seen extent, give or
+    take END_PX), or with that edge's own extension where it is free too (both faded). The
+    carry is limited to min(max_px, max_frac x the edge's length): an edge seen for 20 px is not
+    guessed to run on for 200. The new junction gets gap = the longest distance carried, so
+    how far it was inferred travels with it. Returns J plus the new junctions (merged with
+    old ones within 3 px)."""
+    n = len(segs)
+    free = free_ends(segs, cut, J)
+    if n < 2 or not free:
+        return J
+    a, b = segs[:, 0], segs[:, 1]
+    d = b - a
+    L = np.linalg.norm(d, axis=1)
+    u = d / L[:, None]
+    lines = np.cross(_hom(a), _hom(b))
+    lim = np.minimum(max_px, np.maximum(END_PX, max_frac * L))
+    is_free = np.zeros((n, 2), bool)
+    for i, e in free:
+        is_free[i, e] = True
+    H, W = (None, None) if g is None else g.shape[:2]
+    found = []
+    for i, e in free:
+        P = segs[i, e]
+        fwd = u[i] if e == 1 else -u[i]                   # carrying on past this end
+        X = np.cross(lines[i][None], lines)                # crossings with every line
+        ok = np.abs(X[:, 2]) > 1e-9
+        ok[i] = False
+        ok &= np.abs(u @ u[i]) < np.cos(np.radians(MIN_ANGLE))
+        Xp = np.where(ok[:, None], X[:, :2] / np.where(ok, X[:, 2], 1.0)[:, None], np.nan)
+        s_i = (Xp - P) @ fwd                               # how far past i's end
+        ok &= (s_i > 0) & (s_i <= lim[i])
+        tj = ((Xp - a) * u).sum(1)
+        # on j as seen (give or take END_PX), or past one of j's free ends within j's own limit
+        on_j = (tj >= -END_PX) & (tj <= L + END_PX)
+        past0 = (tj < -END_PX) & (-tj <= lim) & is_free[:, 0]
+        past1 = (tj > L + END_PX) & (tj - L <= lim) & is_free[:, 1]
+        ok &= on_j | past0 | past1
+        if g is not None:
+            x, y = Xp[:, 0], Xp[:, 1]
+            ins = (x > BORDER_PX) & (x < W - BORDER_PX) & (y > BORDER_PX) & (y < H - BORDER_PX)
+            ok &= np.where(ins, True, False)
+            idx = np.nonzero(ok)[0]
+            dark = g[np.clip(np.round(y[idx]).astype(int), 0, H - 1), np.clip(np.round(x[idx]).astype(int), 0, W - 1)] <= 2
+            ok[idx[dark]] = False                          # the black corners undistortion leaves
+        if not ok.any():
+            continue
+        j = int(np.nanargmin(np.where(ok, s_i, np.nan)))
+        t = tj[j]
+        short_j = max(END_PX, GAP_FRAC * L[j])
+        ej = 0 if t < short_j else (1 if t > L[j] - short_j else -1)
+        if ej >= 0 and cut[j, ej]:
+            continue
+        gap = max(s_i[j], -t if t < 0 else (t - L[j] if t > L[j] else 0.0))
+        found.append((Xp[j], [(int(i), e), (j, ej)], float(gap)))
+    out = [dict(o, lines=list(o["lines"]), gap=o.get("gap", 0.0)) for o in J]
+    for X, ls, gap in found:
+        for o in out:
+            if np.linalg.norm(o["p"] - X) < 3.0:
+                for l in ls:
+                    if all(l[0] != m[0] for m in o["lines"]):
+                        o["lines"].append(l)
+                    elif l[1] >= 0:
+                        o["lines"] = [(m[0], l[1]) if m[0] == l[0] and m[1] < 0 else m for m in o["lines"]]
+                if o["gap"] > 0:                           # two inferred ones agreeing: keep the shorter carry
+                    o["gap"] = min(o["gap"], gap)
+                break
+        else:
+            out.append(dict(p=X, lines=list(ls), gap=gap))
+    return out
+
+
+def points_and_arms(g, extend_ends=True, up=2):
+    """For the live map: junctions of picture g (found, plus inferred if extend_ends) as points
+    (n, 2), and their arms as segments (m, 2, 2) from the junction to each edge's far end."""
+    segs, cut = segments(g, up=up)
+    J = find(segs, cut, g)
+    if extend_ends:
+        J = extend(segs, cut, J, g)
+    P = np.array([j["p"] for j in J]).reshape(-1, 2)
+    arms = [(j["p"], q) for j in J for _, q, _ in _arms(j, segs, cut)]
+    return P, np.array(arms, float).reshape(-1, 2, 2)
 
 
 def _arms(j, segs, cut):

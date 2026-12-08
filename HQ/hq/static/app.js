@@ -116,12 +116,18 @@ function makePanel(id, title) {
 }
 const panels = {};
 function placePanels() {
+  // The two cameras are a pair and always sit side by side, so their pictures can be compared
+  // across: focusing either one puts both in the large row, with the map below.
   const ids = ["map", ...st.cams].filter(i => panels[i]);
   if (!ids.includes(st.main)) st.main = "map";
-  const rest = ids.filter(i => i !== st.main);
-  const put = (slot, id) => { const s = $(slot); s.replaceChildren(); if (id) { s.append(panels[id].el); } };
-  put("#slot-main", st.main); put("#slot-a", rest[0]); put("#slot-b", rest[1]);
-  for (const id of ids) { panels[id].el.classList.toggle("focus", id === st.main); panels[id].focusBtn.classList.toggle("hidden", id === st.main); }
+  const cams = ids.filter(i => i !== "map");
+  const camsBig = st.main !== "map";
+  const big = camsBig ? cams : [st.main];
+  const small = camsBig ? ids.filter(i => i === "map") : cams;
+  const put = (slot, list) => { const s = $(slot); s.replaceChildren(...list.filter(Boolean).map(i => panels[i].el)); };
+  put("#slot-main", big); $("#slot-main").classList.toggle("pair", big.length > 1);
+  put("#slot-a", [small[0]]); put("#slot-b", [small[1]]); $("#strip").classList.toggle("single", small.length < 2);
+  for (const id of ids) { panels[id].el.classList.toggle("focus", big.includes(id)); panels[id].focusBtn.classList.toggle("hidden", big.includes(id)); }
   requestAnimationFrame(() => { resizeMap(); for (const c of st.cams) drawCam(c); });
 }
 let menuEl = null;
@@ -907,8 +913,7 @@ function reHover() { // the side panel re-renders each scene: put the crosshair 
 function techCard(S) {
   for (const k in CHARTS) delete CHARTS[k]; chartSeq = 0;
   return `<div class="card"><h3>Techniques <span class="sub">what each added</span></h3>
-    <div class="jump">${TECHS.map((T, i) => `<button data-jump="tech-${i}">${esc(T.name)}</button>`).join("")}</div>
-    <div class="techs">${TECHS.map((T, i) => `<div class="techp" id="tech-${i}"><div class="techp-h"><b>${esc(T.name)}</b></div>
+    <div class="techs">${TECHS.map((T, i) => `<div class="techp" id="tech-${i}"><div class="techp-h" data-fold="tech:${esc(T.name)}"><b>${esc(T.name)}</b></div>
       <div class="techp-how">${esc(T.how)}</div>
       ${T.now ? `<div class="techp-now">${T.now(S)}</div>` : ""}
       ${(st.mode !== "dev" && T.mission ? T.mission(S) : T.tables ? T.tables(S) : []).join("")}
@@ -935,7 +940,6 @@ function timingCard(S) {
   const maxv = Math.max(...T.stages.map(s => s.p90), 1);
   const top = [...T.stages].sort((a, b) => (b.var_share ?? 0) - (a.var_share ?? 0))[0];
   return `<div class="card"><h3>Loop timing <span class="sub">median ${fms(T.tick.med)} ms, 90% under ${fms(T.tick.p90)} ms, over ${T.ticks} ticks</span></h3>
-    <div class="jump">${T.stages.map((st_, i) => `<button data-jump="lt-${i}">${esc(st_.name)} <span class="faint">${fms(st_.med)}</span></button>`).join("")}</div>
     ${top?.var_share != null ? `<div class="muted small" style="margin-bottom:6px">Most of the tick-to-tick swing: <b>${esc(top.name)}</b> (${pctS(top.var_share)}).</div>` : ""}
     <div class="tscroll"><table class="grid lt"><tr><th>stage / method</th><th></th><th>now</th><th>median</th><th>p90</th><th title="median share of the median tick">of tick</th><th title="share of the tick-to-tick variation it explains: cov(method, tick) / var(tick)">of swing</th><th title="fitted ms per item of work it did (corners, points, cells, nodes)">per work</th></tr>
     ${T.stages.map((st_, i) => `<tbody id="lt-${i}">${timingRows([st_], 0, maxv)}</tbody>`).join("")}</table></div>
@@ -951,27 +955,71 @@ document.addEventListener("click", e => {
   const b = e.target.closest?.("[data-replan]"); if (!b) return;
   st.replanSel = +b.dataset.replan; if (st.S) { buildDynamic(st.S); renderSide(); }
 });
-const srcName = { tof: "ToF wall cells", objects: "camera obstacles", fog: "unknown-space guess" };
+const srcName = { tof: "ToF", objects: "camera obstacles", fog: "unknown space" };
+// One line for why a re-plan happened (the full sentence is the tooltip).
+function shortWhy(x) {
+  if (x.kind !== "re-plan") return esc(x.kind);
+  const o = x.old || {}, c = x.culprits?.[0];
+  const main = c ? Object.entries(c.sources).sort((a, b) => (b[1][1] - b[1][0]) - (a[1][1] - a[1][0]))[0] : null;
+  const by = main && main[1][1] - main[1][0] > 0.005 ? `, mostly ${srcName[main[0]]}` : "";
+  return o.blocked_at ? `old way blocked at (${f(o.blocked_at[0])}, ${f(o.blocked_at[1])})${by}`
+    : `old way ${o.cost_then ?? "–"} → ${o.cost_now ?? "–"}, new one cheaper${by}`;
+}
 function planCard(S) {
   const d = S.drive; if (!d) return "";
   const ds = d.decisions || [], sel = shownDecision(S), now = S.t;
   const turnTxt = ok(d.turn_m_per_rad) ? `Turning costs ${(d.turn_m_per_rad * 100).toFixed(0)} cm of clear floor per radian beyond the 25° steering absorbs, ${d.moves && d.moves.turn >= 3 && d.moves.forward >= 3 ? `measured from the robot's own bursts (${d.moves.turn} turns, ${d.moves.forward} forward)` : `from the body width until 3 turns and 3 forward bursts are measured`}.` : "";
-  const way = (n, w, old) => `<tr><td>${n}</td><td class="num">${old ? `${w.cost_then ?? "–"} → <b>${w.cost_now}</b>` : `<b>${w.cost}</b>`}</td><td class="num">${w.length} m</td><td class="num">${w.turn_deg}°</td><td class="num">${pct(w.max_p)}</td><td>${old && w.blocked_at ? `<span class="tag warn">blocked at (${f(w.blocked_at[0])}, ${f(w.blocked_at[1])})</span>` : ""}</td></tr>`;
-  const culprit = c => `<tr><td class="num">(${f(c.xy[0])}, ${f(c.xy[1])})</td><td class="num">${pct(c.p_then)} → <b>${pct(c.p_now)}</b></td>
-    <td>${Object.entries(c.sources).filter(([, v]) => Math.abs(v[1] - v[0]) > 0.005).map(([k, v]) => `${srcName[k]} ${pct(v[0])} → ${pct(v[1])}`).join("<br>") || '<span class="faint">no source changed here</span>'}</td>
-    <td>${(c.tof_cells || []).slice(0, 3).map(t => `a ${t.d_mm ?? "–"} mm reading ${t.age_s != null ? ago(t.age_s) + " ago" : ""}: ${pct(t.p)} real, ${pct(t.within)} of its ${t.cells}-cell arc within reach (nearest ${Math.round(t.dist_m * 100)} cm), ${t.misses} beam${t.misses === 1 ? "" : "s"} through it since`).join("<br>")}
-        ${(c.objects || []).map(o => `obstacle at (${f(o.xy[0])}, ${f(o.xy[1])}): ${pct(o.p)} real, ± ${Math.round(o.sigma * 100)} cm, ${pct(o.here)} here`).join("<br>")}</td></tr>`;
-  return `<div class="card"><h3>Planner decisions <span class="sub">why the plan changed</span></h3>
-    <div class="muted small">Every tick the planner chooses afresh on the new map. When its way leaves the old one, the old way (from where the robot is now) is re-costed on the new map and the two are compared: cost = metres ÷ chance of getting through, plus the turn at the start. ${esc(turnTxt)}</div>
-    ${sel ? `<div class="status-line" style="margin-top:8px">${esc(sel.reason)}<br><span class="faint">${ago(now - sel.t)} ago · robot at (${f(sel.robot[0])}, ${f(sel.robot[1])}) facing ${sel.robot[2]}° · ToF ${sel.tof_mm ?? "–"} mm · unknown space taken as ${pct(sel.prior)} occupied</span></div>
-      <table class="events" style="margin-top:6px"><tr><th>way</th><th>cost then → now</th><th>length</th><th>turn first</th><th>worst cell</th><th></th></tr>
-        ${way("old (given up)", sel.old, true)}${way("new (taken)", sel.new, false)}</table>
-      ${sel.culprits?.length ? `<div class="sub-h">Where the old way got dearer</div><div class="tscroll"><table class="events"><tr><th>spot</th><th>hit chance</th><th>which source rose</th><th>evidence</th></tr>${sel.culprits.map(culprit).join("")}</table></div>`
-        : `<div class="faint small" style="margin-top:4px">Nothing on the old way got dearer: the robot moved or turned, and from there the new way is cheaper.</div>`}` : `<div class="faint small" style="margin-top:6px">No change of plan yet.</div>`}
-    ${ds.length ? `<div class="sub-h">Recent</div><table class="events">${[...ds].reverse().map(x => `<tr${x === sel ? ' class="sel"' : ""}><td class="num">${new Date(x.t * 1000).toLocaleTimeString()}</td><td>${esc(x.kind)}</td><td class="small">${esc((x.reason || "").slice(0, 120))}</td><td>${x.kind === "re-plan" ? `<button class="mini" data-replan="${x.n}">${x === sel ? "on map" : "show"}</button>` : ""}</td></tr>`).join("")}</table>` : ""}
+  const about = `Every tick the planner chooses afresh on the new map. When its way leaves the old one, the old way (from where the robot is now) is re-costed on the new map and the two are compared: cost = metres ÷ chance of getting through, plus the turn at the start. ${turnTxt}`;
+  const way = (n, w, old) => `<tr><td>${n}</td><td>${old ? `${w.cost_then ?? "–"} → <b>${w.cost_now}</b>` : `<b>${w.cost}</b>`}</td><td>${w.length}</td><td>${w.turn_deg}°</td><td${old && w.blocked_at ? ' class="warnc" title="blocked here"' : ""}>${pct(w.max_p)}</td></tr>`;
+  const ev = c => [...(c.tof_cells || []).slice(0, 2).map(t => `<span title="a ${t.d_mm ?? "–"} mm reading ${t.age_s != null ? ago(t.age_s) + " ago" : ""}: ${pct(t.p)} real, ${pct(t.within)} of its ${t.cells}-cell arc within reach (nearest ${Math.round(t.dist_m * 100)} cm), ${t.misses} beams through it since">ToF ${t.d_mm ?? "–"} mm, ${t.age_s != null ? ago(t.age_s) : "–"} ago, ${pct(t.p)} real, ${pct(t.within)} of arc in reach</span>`),
+    ...(c.objects || []).map(o => `obstacle (${f(o.xy[0])}, ${f(o.xy[1])}) ${pct(o.p)} real ±${Math.round(o.sigma * 100)} cm`)].join("<br>");
+  const culprit = c => { const ch = Object.entries(c.sources).filter(([, v]) => Math.abs(v[1] - v[0]) > 0.005);
+    return `<div><span class="xy">(${f(c.xy[0])}, ${f(c.xy[1])}) ${c.turning ? "turning" : c.heading_deg != null ? `facing ${c.heading_deg}°` : ""}</span>
+      ${pct(c.p_then)} → <b>${pct(c.p_now)}</b>
+      ${ch.length ? ch.map(([k, v]) => `<span class="src-${k}">${srcName[k]} ${pct(v[0])}→${pct(v[1])}</span>`).join(" ") : '<span class="faint">no source changed here</span>'}
+      ${ev(c) ? `<div class="ev">${ev(c)}</div>` : ""}</div>`; };
+  return `<div class="card"><h3>Planner decisions <span class="sub" title="${esc(about)}">why the plan changed ⓘ</span></h3>
+    ${sel ? `<div class="dec-head"><b>${new Date(sel.t * 1000).toLocaleTimeString()}</b><span>${ago(now - sel.t)} ago</span><span>robot (${f(sel.robot[0])}, ${f(sel.robot[1])}) ${sel.robot[2]}°</span><span>ToF ${sel.tof_mm ?? "–"} mm</span><span title="unknown space taken as this likely occupied">fog ${pct(sel.prior)}</span></div>
+      <div class="dec-why" title="${esc(sel.reason || "")}">${shortWhy(sel)}</div>
+      <table class="ways"><tr><th>way</th><th>cost</th><th>m</th><th>turn</th><th>worst</th></tr>${way("old", sel.old, true)}${way("new", sel.new, false)}</table>
+      ${sel.culprits?.length ? `<div class="fold-sec"><div class="sub-h" data-fold="plan:where">Where the old way got dearer (${sel.culprits.length})</div><div class="culprits">${sel.culprits.map(culprit).join("")}</div></div>`
+        : `<div class="faint small" style="margin-top:4px">Nothing on the old way got dearer: from where the robot is now, the new way is cheaper.</div>`}`
+      : `<div class="faint small" style="margin-top:6px">No change of plan yet.</div>`}
+    ${ds.length ? `<div class="fold-sec"><div class="sub-h" data-fold="plan:recent">Recent (${ds.length})</div><div class="dec-list">${[...ds].reverse().map(x => `<div${x === sel ? ' class="sel"' : ""}><span class="num faint">${new Date(x.t * 1000).toLocaleTimeString()}</span><span>${esc(x.kind)}</span><span class="r" title="${esc(x.reason || "")}">${shortWhy(x)}</span><span>${x.kind === "re-plan" ? `<button class="mini" data-replan="${x.n}">${x === sel ? "on map" : "show"}</button>` : ""}</span></div>`).join("")}</div></div>` : ""}
   </div>`;
 }
 
+// The robot has stopped trying: say so, why, and what to do, where it can't be missed.
+function stuckBanner(d) {
+  const s = d?.status || "";
+  if (!d?.goal || !/no way through|boxed in|goal is \(probably\) occupied|outside the mapped area/.test(s)) return "";
+  const what = /boxed in/.test(s) ? "Stopped: boxed in, no room to turn or back off"
+    : /occupied/.test(s) ? "Stopped: the goal looks occupied"
+    : /outside/.test(s) ? "Stopped: " + s.replace(/^waiting: /, "")
+    : "Stopped: no way to the goal";
+  const why = /no way through/.test(s) ? "Every route is blocked on the map (red: over 50% likely to hit something). It keeps re-planning each tick and moves again as soon as a way opens."
+    : "It keeps checking each tick.";
+  return `<div class="stuck"><b>${esc(what)}</b><div class="why">${esc(why)} Click a new goal, or right-click to cancel.</div></div>`;
+}
+// The "cameras may move" assumption (livecal.may_move), switchable here: off, placement
+// evidence adds up and the poses settle; on, each pass replaces the last and a camera that
+// disagrees is re-placed. Switch it on before moving a camera.
+let mayMovePending = null;      // {v, t}: what was just clicked, until HQ reports it (or 5 s)
+function camSwitch(lc) {
+  if (lc.may_move == null) return "";
+  if (mayMovePending && (lc.may_move === mayMovePending.v || Date.now() - mayMovePending.t > 5000)) mayMovePending = null;
+  const on = mayMovePending ? mayMovePending.v : !!lc.may_move;
+  return `<div class="camswitch"><label><input type="checkbox" data-maymove ${on ? "checked" : ""}> Cameras may move</label>
+    <span class="muted">${on ? "each placement pass replaces the last; a camera that disagrees is re-placed"
+                              : "taken as still: placement evidence adds up and the poses settle. Tick this before moving a camera."}</span>
+    ${lc.move_warning ? `<div class="status-line warn">${esc(lc.move_warning)}</div>` : ""}</div>`;
+}
+document.addEventListener("change", e => {
+  const b = e.target.closest?.("[data-maymove]"); if (!b) return;
+  mayMovePending = { v: b.checked, t: Date.now() };
+  fetch("/cameras", { method: "POST", headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ may_move: b.checked }) }).catch(() => {});
+});
 function sideMission(S) {
   const d = S.drive, r = S.robot, lc = S.livecal || {}, m = S.metrics || {}, sp = S.space;
   const dist = d?.goal && r ? Math.hypot(d.goal[0] - r.pos[0], d.goal[1] - r.pos[1]) : null;
@@ -993,8 +1041,9 @@ function sideMission(S) {
       <div class="kpi"><div class="v">${ok(d?.length_m) ? d.length_m.toFixed(2) : "–"}<small>m</small></div><div class="l">planned path</div></div>
       <div class="kpi"><div class="v">${S.tof?.d_mm ?? "–"}<small>mm</small></div><div class="l">ToF ahead</div></div>
     </div>
-    <div class="status-line ${cls}">${esc(status)}${d?.plan ? `<br><span class="muted">${esc(d.plan)}</span>` : ""}</div>
+    ${stuckBanner(d) || `<div class="status-line ${cls}">${esc(status)}${d?.plan ? `<br><span class="muted">${esc(d.plan)}</span>` : ""}</div>`}
     <div class="muted" style="margin-top:8px;font-size:12px">Click the floor in the map or a camera picture to send the robot there; right-click or <b>STOP</b> to stop.</div>
+    ${camSwitch(lc)}
   </div>
   ${planCard(S)}
   <div class="card"><h3>Accuracy <span class="sub">± one standard deviation</span></h3>
@@ -1074,15 +1123,57 @@ function sideDev(S) {
   </div>`;
 }
 let consoleHTML = "";
-document.addEventListener("click", e => { const b = e.target.closest?.("[data-jump]"); if (b) document.getElementById(b.dataset.jump)?.scrollIntoView({ behavior: "smooth", block: "start" }); });
+// Folding: any element with data-fold folds its parent. Remembered per key; these start folded.
+const FOLD_DEFAULT = new Set(["mission:Accuracy", "mission:Map", "mission:Techniques", "mission:Loop timing", "mission:System",
+  "dev:Techniques", "dev:Map changes this tick", "dev:Camera streams", "dev:Raw data", "plan:recent"]);
+const folds = JSON.parse(localStorage.getItem("hq.fold") || "{}");
+const isFolded = k => k in folds ? folds[k] : FOLD_DEFAULT.has(k) || k.startsWith("tech:");
+function applyFolds(root) { root.querySelectorAll("[data-fold]").forEach(h => h.parentElement.classList.toggle("folded", isFolded(h.dataset.fold))); }
+document.addEventListener("click", e => {
+  const h = e.target.closest?.("[data-fold]"); if (!h || e.target.closest("button, a, input")) return;
+  folds[h.dataset.fold] = !isFolded(h.dataset.fold); localStorage.setItem("hq.fold", JSON.stringify(folds));
+  h.parentElement.classList.toggle("folded", folds[h.dataset.fold]);
+});
+
+// ------------------------------------------------------------------ resizable layout
+// Three gutters: the side pane's width, the large view's height, the split of the two small
+// views. Sizes in px, kept in localStorage; double-click a gutter to go back to the default.
+(() => {
+  const root = document.documentElement, main = document.querySelector("main");
+  const saved = JSON.parse(localStorage.getItem("hq.layout") || "{}");
+  const set = (k, v) => { if (v == null) { root.style.removeProperty(k); delete saved[k]; } else { root.style.setProperty(k, `${Math.round(v)}px`); saved[k] = Math.round(v); }
+    localStorage.setItem("hq.layout", JSON.stringify(saved)); };
+  for (const [k, v] of Object.entries(saved)) root.style.setProperty(k, `${v}px`);
+  const drag = (id, onMove, key) => {
+    const g = document.getElementById(id); if (!g) return;
+    g.addEventListener("pointerdown", e => {
+      e.preventDefault(); g.setPointerCapture(e.pointerId); g.classList.add("drag"); document.body.classList.add("resizing");
+      const mv = ev => onMove(ev, main.getBoundingClientRect());
+      const up = () => { g.classList.remove("drag"); document.body.classList.remove("resizing"); g.removeEventListener("pointermove", mv); g.removeEventListener("pointerup", up); };
+      g.addEventListener("pointermove", mv); g.addEventListener("pointerup", up);
+    });
+    g.addEventListener("dblclick", () => set(key, null));
+  };
+  const pad = 10, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  drag("g-side", (e, r) => set("--side-w", clamp(r.right - pad - e.clientX - 5, 240, r.width - 340)), "--side-w");
+  drag("g-rows", (e, r) => set("--top-h", clamp(e.clientY - r.top - pad - 5, 120, r.height - 2 * pad - 110)), "--top-h");
+  drag("g-strip", (e) => { const s = document.getElementById("strip").getBoundingClientRect();
+    set("--strip-a", clamp(e.clientX - s.left - 5, 120, s.width - 130)); }, "--strip-a");
+})();
+// The pane is rewritten on every update, so a click that spans a rewrite lands on an element
+// that no longer exists and is lost (8 Dec 2026: the "cameras may move" switch ignored clicks).
+// While a button is held down in the pane, the rewrite waits; it runs on release.
+let sidePress = false;
+document.addEventListener("pointerdown", e => { if (e.target.closest?.("#side")) sidePress = true; }, true);
+addEventListener("pointerup", () => { if (sidePress) { sidePress = false; setTimeout(renderSide, 0); } }, true);
 function renderSide() {
+  if (sidePress) return;
   const S = st.S, side = $("#side");
   if (!S?.t) { side.innerHTML = `<div class="card"><h3>Waiting for HQ</h3><div class="muted">Start it with <span class="mono">python -m hq run</span>; this page fills in as soon as the first frames arrive.</div></div>`; return; }
   const top = side.scrollTop, con = $("#console"), conTop = con?.scrollTop, conAtEnd = con ? con.scrollTop + con.clientHeight >= con.scrollHeight - 4 : true;
   side.innerHTML = st.mode === "dev" ? sideDev(S) : sideMission(S);
-  const cards = [...side.querySelectorAll(".card")];
-  cards.forEach((c, i) => { c.id = `card-${i}`; });
-  side.prepend(el(`<nav class="side-nav">${cards.map((c, i) => `<button data-jump="card-${i}">${esc(c.querySelector("h3")?.childNodes[0]?.textContent.trim() || "")}</button>`).join("")}</nav>`));
+  side.querySelectorAll(".card > h3").forEach(h => { h.dataset.fold = `${st.mode}:${h.childNodes[0]?.textContent.trim() || ""}`; });
+  applyFolds(side);
   side.scrollTop = top;
   const c2 = $("#console");
   if (c2) { c2.innerHTML = consoleHTML; c2.scrollTop = conAtEnd ? c2.scrollHeight : conTop; }

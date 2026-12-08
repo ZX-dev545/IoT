@@ -380,46 +380,56 @@ def hit_chance(sp, P, prob, psig, r_robot, objects=(), fl=None, readings=(), foo
     nx, ny, cell = sp["nx"], sp["ny"], sp["cell"]
     lo = np.asarray(sp["lo"], float)
     unknown = (np.asarray(sp["unknown_h"]).reshape(nx, ny) > 0) | np.asarray(sp["unseen"]).reshape(nx, ny)
-    # Unknown space: as likely to hold something as the space we CAN see. Of the columns
-    # known free or holding a map point, the fraction holding one (Laplace's rule, so it is
-    # even odds before anything is seen, and shifts as the map fills in).
+    # Unknown space: as likely to hold something as the space the cameras CAN see. Of the
+    # columns they know free or hold an obstacle of theirs in, the fraction holding one
+    # (Laplace's rule, so it is even odds before anything is seen, and shifts as the map
+    # fills in). The cameras' survey only: the time-of-flight sensor reports where things
+    # ARE (it is aimed by the drive and returns the nearest hit), so its hits are a biased
+    # sample of the floor. Counted in, they took unknown space from 18% to 80% likely
+    # occupied in one drive while the cameras mapped 0-2 points (8 Dec 2026), and every
+    # route through fog cost 5x.
     n_free = int((~unknown).sum())
     occ = set()
-    for px, py, _ in np.asarray(P, float).reshape(-1, 3):
-        i, j = int((px - lo[0]) // cell), int((py - lo[1]) // cell)
-        if 0 <= i < nx and 0 <= j < ny:
-            occ.add((i, j))
     for o in objects:
         for px, py in np.asarray(o["xy"], float).reshape(-1, 2):
             i, j = int((px - lo[0]) // cell), int((py - lo[1]) // cell)
             if 0 <= i < nx and 0 <= j < ny:
                 occ.add((i, j))
-    for r in readings:                                 # one thing each, at its likeliest spot
-        px, py = r["xy"][int(np.argmax(r["share"]))]
-        i, j = int((px - lo[0]) // cell), int((py - lo[1]) // cell)
-        if 0 <= i < nx and 0 <= j < ny:
-            occ.add((i, j))
     prior = (len(occ) + 1) / (len(occ) + n_free + 2)
     fog_clear = np.where(unknown, 1.0 - prior, 1.0)
     clear_tof = np.ones((nb, nx, ny))                  # chance of missing every ToF reading's thing
+    # A reading's arc never moves once taken, so what it covers for each column and shape
+    # (before its chance of being real, which misses change) is kept with the footprint
+    # (rebuilt whenever the turning point moves). Recomputed every tick it cost 250 ms a
+    # reading: 10 s a tick by 40 readings (8 Dec 2026).
+    cache = foot.__dict__.setdefault("_tof_cache", {}) if hasattr(foot, "__dict__") else {}
+    if len(cache) > 4000:
+        cache.clear()
+    grid_key = (round(float(lo[0]), 6), round(float(lo[1]), 6), float(cell), nx, ny)
     with span("ToF readings (one thing on each arc)", n=len(readings)):
         for r in readings:
             s = max(float(r["sigma"]), cell / 2)
             xy, w = np.asarray(r["xy"], float), np.asarray(r["share"], float)
-            reach = foot.r_max + 3 * s
-            i0 = max(0, int((xy[:, 0].min() - reach - lo[0]) // cell))
-            i1 = min(nx, int((xy[:, 0].max() + reach - lo[0]) // cell) + 1)
-            j0 = max(0, int((xy[:, 1].min() - reach - lo[1]) // cell))
-            j1 = min(ny, int((xy[:, 1].max() + reach - lo[1]) // cell) + 1)
-            if i0 >= i1 or j0 >= j1:
-                continue
-            xs = lo[0] + (np.arange(i0, i1) + 0.5) * cell
-            ys = lo[1] + (np.arange(j0, j1) + 0.5) * cell
-            DX = xy[None, None, :, 0] - xs[:, None, None]       # the arc, from each marker column
-            DY = xy[None, None, :, 1] - ys[None, :, None]
-            for b, d in enumerate(foot.dists(DX, DY)):
-                g = np.exp(-0.5 * (d / s) ** 2)
-                clear_tof[b, i0:i1, j0:j1] *= 1.0 - float(r["p"]) * (g @ w)
+            key = (grid_key, xy.round(5).tobytes(), w.round(4).tobytes(), round(s, 5))
+            hit = cache.get(key)
+            if hit is None:
+                reach = foot.r_max + 3 * s
+                i0 = max(0, int((xy[:, 0].min() - reach - lo[0]) // cell))
+                i1 = min(nx, int((xy[:, 0].max() + reach - lo[0]) // cell) + 1)
+                j0 = max(0, int((xy[:, 1].min() - reach - lo[1]) // cell))
+                j1 = min(ny, int((xy[:, 1].max() + reach - lo[1]) // cell) + 1)
+                if i0 >= i1 or j0 >= j1:
+                    cache[key] = hit = (None, 0, 0, 0, 0)
+                else:
+                    xs = lo[0] + (np.arange(i0, i1) + 0.5) * cell
+                    ys = lo[1] + (np.arange(j0, j1) + 0.5) * cell
+                    DX = xy[None, None, :, 0] - xs[:, None, None]       # the arc, from each marker column
+                    DY = xy[None, None, :, 1] - ys[None, :, None]
+                    G = np.stack([np.exp(-0.5 * (d / s) ** 2) @ w for d in foot.dists(DX, DY)])
+                    cache[key] = hit = (G, i0, i1, j0, j1)
+            G, i0, i1, j0, j1 = hit
+            if G is not None:
+                clear_tof[:, i0:i1, j0:j1] *= 1.0 - float(r["p"]) * G
     with span("ToF wall cells (older: each its own point)", n=len(P)):
         if len(P):
             xs = lo[0] + (np.arange(nx) + 0.5) * cell

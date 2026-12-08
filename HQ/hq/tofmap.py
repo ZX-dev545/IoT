@@ -25,7 +25,13 @@ planner.object_hit). A cell's own chance (cells_with_hits) is then that some rea
 is in it: 1 - product over readings of (1 - chance real x share in this cell).
 No tuned prior or weights. Each distinct robot pose counts once: readings repeated from
 the same pose say the same thing again, so a wall firms up with every move, not with
-waiting. Nothing fades with time: walls don't move, and things that do are cleared by
+waiting. "The same pose" is decided by whether the robot was told to move, not by where
+the cameras put it: standing still for 8 minutes while the cameras re-placed themselves,
+its estimated position drifted over half a cell again and again, and one box 46 cm ahead
+went in as 5 independent readings, so 1 - (1/3)^5 = 99.6% sure (8 Dec 2026). A reading is
+a repeat if no drive burst was sent since an earlier reading of the same range (within
+its own accuracy) from within half the body's width of here (more than that: carried by
+hand). Nothing fades with time: walls don't move, and things that do are cleared by
 the beams that pass through them.
 
 2D (floor cells): the beam rises 5 deg from 17 cm up, so it sees what stands taller than
@@ -53,12 +59,14 @@ class ToFMap:
         self.tan_hit = np.tan(np.radians(t.get("sensor_half_angle_deg", 12.5)))
         self.tan_free = np.tan(np.radians(t["model_half_angle_deg"]))
         self.margin = t["margin_mm"] / 1000
+        self.still_r = cfg["robot"]["body_mm"][1] / 2000      # half the body's width (m)
         self.reset()
 
     def reset(self):
         self.cells = {}          # (i, j) -> [hits, misses, z_sum, sigma_max, t_last_hit, d_mm_last_hit]
         self._last_obs = None    # (x, y, heading, d) of the last reading counted
         self._last_body = None
+        self._body_motion = None # (motion count, x, y) of the last body counted
         self.readings = []       # counted readings: dict(cells [(i, j)], z, t, d_mm, sigma)
         self.n_obs = 0           # readings counted (distinct poses)
         self.n_repeat = 0        # readings skipped as repeats from the same pose
@@ -91,14 +99,24 @@ class ToFMap:
         I, J = np.meshgrid(i, j, indexing="ij")
         return I.ravel(), J.ravel(), (I.ravel() + 0.5) * c, (J.ravel() + 0.5) * c
 
-    def observe(self, origin, direction, d, sigma=0.0):
+    def _repeat(self, motion, x, y, d, band):
+        """An earlier reading from this same stand (no burst sent since, within still_r)
+        of the same range within band."""
+        return any(r.get("motion") == motion and np.hypot(x - r["origin"][0], y - r["origin"][1]) < self.still_r
+                   and abs(d - r["d_mm"] / 1000) <= band for r in reversed(self.readings))
+
+    def observe(self, origin, direction, d, sigma=0.0, motion=None):
         """One reading: sensor origin (world, m), unit beam direction, range d (m), robot
-        position noise sigma (m). Returns False if it repeats the last pose's reading."""
+        position noise sigma (m), motion: drive bursts sent so far (AutoDrive.n_bursts; None
+        without a drive: then repeats are judged by pose alone). Returns False if it repeats
+        a reading already counted from this pose."""
         o = np.asarray(origin, float)
         u = np.asarray(direction, float)
         heading = float(np.arctan2(u[1], u[0]))
         pitch = float(np.arctan2(u[2], np.hypot(u[0], u[1])))
-        if self._same(self._last_obs, o[0], o[1], heading, d, d):
+        band0 = max(RANGE_REL_SD * d + sigma, self.cell / np.sqrt(2))
+        if (motion is not None and self._repeat(motion, o[0], o[1], d, band0)) or \
+                self._same(self._last_obs, o[0], o[1], heading, d, d):
             self.n_repeat += 1
             return False
         self._last_obs = (o[0], o[1], heading, d)
@@ -122,7 +140,7 @@ class ToFMap:
         if len(hk):
             self.readings.append(dict(cells=[(int(I[k]), int(J[k])) for k in hk], z=z[hk].astype(float),
                                       t=now, d_mm=int(round(1000 * d)), sigma=float(sigma),
-                                      origin=(float(o[0]), float(o[1])), heading=heading))
+                                      origin=(float(o[0]), float(o[1])), heading=heading, motion=motion))
         for k in hk:
             c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0, None, None])
             c[0] += 1
@@ -142,12 +160,16 @@ class ToFMap:
         self.counts["tof_free"] = self.counts.get("tof_free", 0) + n_free
         return True
 
-    def body(self, xy, yaw, size_m, sigma=0.0):
+    def body(self, xy, yaw, size_m, sigma=0.0, motion=None):
         """The robot's body at this pose (length, width): its cells hold nothing else.
-        Counted once per distinct pose, like a reading."""
+        Counted once per distinct pose, like a reading (motion: as for observe)."""
         L, W = size_m[:2]
+        b = self._body_motion
+        if motion is not None and b is not None and b[0] == motion and np.hypot(xy[0] - b[1], xy[1] - b[2]) < self.still_r:
+            return False
         if self._same(self._last_body, xy[0], xy[1], yaw, L / 2):
             return False
+        self._body_motion = (motion, float(xy[0]), float(xy[1]))
         self._last_body = (xy[0], xy[1], yaw)
         hl, hw = L / 2 - sigma - self.cell / 2, W / 2 - sigma - self.cell / 2
         if hl <= 0 or hw <= 0:
