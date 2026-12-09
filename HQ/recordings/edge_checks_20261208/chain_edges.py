@@ -382,8 +382,8 @@ def lift2(P, z):
 
 
 f1 = c1.K[0, 0]
-edges3d, pix_edges, PATHS = [], [], []
-for ids in chains.values():
+edges3d, pix_edges, PATHS, PCHAIN = [], [], [], []
+for cid, ids in enumerate(chains.values()):
     for p in order(ids):
         pts, zm, sm = [], [], []
         for k, i in enumerate(p):
@@ -408,7 +408,7 @@ for ids in chains.values():
         if 1176 in p:
             print(f"path with box 2's vertical edge: runs {p}; heights along it (cm) {np.round(100 * zp[::3], 1).tolist()}; "
                   f"slope of 1176: {SLOPE[1176, st[1176]]:+.0f} x vertical rate ({1 / VPX[1176]:.2f} cm per px)")
-        PATHS.append([p, allp, zp])
+        PATHS.append([p, allp, zp]); PCHAIN.append(cid)
 JSD = joint_sd(BEL_R)
 # corners: where two kept edges join, both get the same 3D corner point. Height there: each side's
 # height carried to the corner along its own trend (the change between its last two run middles,
@@ -493,14 +493,16 @@ for pi, (p, allp, zp) in enumerate(PATHS):
         fl = [i for i in p if i in flags]
         ghost = [lift(runs[i][[0, len(runs[i]) // 2, -1]].astype(float), flags[i][0]).round(3).tolist() for i in fl]
         edges3d.append(dict(p=Xa[idx].round(3).tolist(), sd=round(sd, 3), n=len(p), both=float(np.mean(~np.isnan(X2[:, 0]))),
-                            unc=round(min([flags[i][1] for i in fl], default=1.0), 3), nunc=len(fl), ghost=ghost))
+                            unc=round(min([flags[i][1] for i in fl], default=1.0), 3), nunc=len(fl), ghost=ghost,
+                            chain=PCHAIN[pi], zsd=[round(float(JSD[i]), 4) for i in p]))
         pix_edges.append((allp, zp))
 print(f"too close to call: {len(flags)} runs flagged (control: {len(ctrl_flags)}); edge paths containing them: {sum(1 for e in edges3d if e['nunc'])}")
 print(f"{len(edges3d)} edge paths; {sum(len(e['p']) for e in edges3d)} corner points after straightening; "
       f"pixels with a cam2 partner averaged in: {100 * np.mean([e['both'] for e in edges3d]):.0f}% (mean over edges)")
 hs = np.array([np.mean([q[2] for q in e["p"]]) for e in edges3d])
 print(f"edges by mean height: floor 0-2 cm {np.sum(hs <= .02)}, 3-8 cm {np.sum((hs > .02) & (hs <= .08))}, 8-20 cm {np.sum((hs > .08) & (hs <= .2))}, over 20 cm {np.sum(hs > .2)}")
-json.dump(dict(edges=edges3d, cams=out3["cams"], sigma=round(sigma, 2), B=B, T=T),
+camfull = [dict(K=c.K.tolist(), R=c.R.tolist(), t=c.t.tolist()) for c in (c1, C2cam)]
+json.dump(dict(edges=edges3d, cams=out3["cams"], camfull=camfull, run=run, tick=k, sigma=round(sigma, 2), B=B, T=T),
           open(OUT + "chain_edges_300.json", "w"), separators=(",", ":"))
 
 # --- picture: kept chains in cam1 by height, everything else white ---
