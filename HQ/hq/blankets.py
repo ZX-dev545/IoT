@@ -158,11 +158,25 @@ class BlanketMap:
                 self.ns, self.map_t, self.cache = g, t, None
                 self.sure_h = self.drive_over + 2 * sd
                 self.version += 1
+            self._keep()
             self.status = f"edge map {self.version}: {len(g['P3'])} edges, {len(set(g['OBJ']))} objects ({g.get('N_CUT_ROBOT', 0)} cut by the robot's body)"
         except Exception as e:                  # keep the last good map
             self.status = f"edge map load failed: {e!r}"
         finally:
             self.loading = False
+
+    def _keep(self):
+        """Copy the edge map just loaded (its still frames, edges, outline and log) into the run's
+        recording, under edge_map/<version>: the live folder is cleared for every new map, so
+        until 9 Dec each run's edge map was lost when the next run started."""
+        dst = getattr(self, "keep_dir", None)
+        if not dst:
+            return
+        try:
+            import shutil
+            shutil.copytree(self.dir, os.path.join(dst, str(self.version)), dirs_exist_ok=True)
+        except OSError as e:
+            print(f"blankets: edge map not copied into the recording: {e!r}")
 
     # ---------- sticky spikes, carried across edge maps by place ----------
     @staticmethod

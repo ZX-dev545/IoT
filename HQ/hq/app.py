@@ -722,6 +722,8 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
         from .record import Recorder, debug_overlay
         rec = Recorder(cfg["root"], cams)
         print(f"recording to {rec.dir}  (Ctrl+C to stop; then `python -m hq video`)")
+        if blanket_map is not None:
+            blanket_map.keep_dir = os.path.join(rec.dir, "edge_map")     # each edge map kept with the run
 
     period = 1.0 / cfg.get("rate_hz", 2.0)
     for s in streams:
