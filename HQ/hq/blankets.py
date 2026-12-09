@@ -132,7 +132,11 @@ class BlanketMap:
             f.write(json.dumps(row) + "\n")
         env = dict(os.environ, EDGE_RUN=LIVE_REL, EDGE_TICK="0", EDGE_JSON=self.json + ".next", EDGE_NOPICS="1",
                    TMPJPG=os.path.join(self.dir, "outline.jpg"), JOIN_R="9")
-        flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        # Below normal so a remade map never slows the live loop while the robot drives. The
+        # first map is different: nothing drives until it is in, so it runs at normal priority.
+        # 9 Dec 17:45: at below normal it got 103 s of CPU in 11 minutes (HQ's loop, the
+        # browser and other programs took the rest), against ~1 s of CPU per second at normal.
+        flags = 0 if self.version == 0 else getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
         self.proc = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "chain_edges.py")], cwd=HQ, env=env,
                                      stdout=open(os.path.join(self.dir, "edge_map.log"), "w"),
                                      stderr=subprocess.STDOUT, creationflags=flags)
