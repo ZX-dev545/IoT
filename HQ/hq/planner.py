@@ -297,6 +297,42 @@ def _disk(r, cell):
     return ((d[:, None] ** 2 + d[None, :] ** 2) * cell ** 2 <= r ** 2 + 1e-12).astype(np.uint8)
 
 
+STAMP_MAX = 400   # points up to which the body is stamped at each (touched, in object_hit)
+SUB_Q = 4      # obstacle points are placed to a quarter of a cell (5 mm in 2 cm cells): see _sub_kernels
+
+
+def _sub_kernels(foot, cell, q=SUB_Q):
+    """For each of the q x q places in a cell an obstacle point can be (a sub-cell, cell / q
+    wide) and each Footprint shape b: uint8 (2r+1, 2r+1), the columns (offset from the point's
+    cell; centre = its own) whose body, centred on the column, reaches that place.
+
+    Before (9 Dec 2026) a point was filed under its whole 2 cm cell, so a body reaching any
+    part of the cell counted: up to 1.4 cm added to every side of the robot. The 20 cm gap
+    between the coffee jar and box 1 then needed 19.6 cm for a 16.8 cm body: one column across
+    it, open facing one way only, and the planner went round. Filed under its sub-cell, a point
+    adds at most the sub-cell's half diagonal (3.5 mm)."""
+    key = ("sub", cell, q)
+    cache = foot.__dict__.setdefault("_k", {})
+    if key not in cache:
+        r = int(np.ceil((foot.r_max + cell) / cell))
+        d = np.arange(-r, r + 1) * cell
+        DX, DY = np.meshgrid(d, d, indexing="ij")
+        u = ((np.arange(q) + 0.5) / q - 0.5) * cell          # sub-cell centres, from the cell's centre
+        tol = cell / q / np.sqrt(2) + 1e-9
+        K = np.array([[(foot.dist(DX + u[si], DY + u[sj], b) <= tol)
+                       for b in range(foot.ns)] for si in range(q) for sj in range(q)], np.uint8)
+        cache[key] = K, r                            # (q*q, ns, 2r+1, 2r+1)
+    return cache[key]
+
+
+def _stamps(foot, ks, cell):
+    key = ("stamp", cell, SUB_Q)
+    cache = foot.__dict__.setdefault("_k", {})
+    if key not in cache:
+        cache[key] = np.ascontiguousarray(ks[:, :, ::-1, ::-1])
+    return cache[key]
+
+
 def object_hit(sp, obj, foot, fl):
     """For one obstacle (dict: xy (n, 2) footprint samples, h height m, p chance it is real,
     sigma position uncertainty m): ((ns, nx, ny) chance the robot, its reference point on
@@ -310,16 +346,27 @@ def object_hit(sp, obj, foot, fl):
     views bloat it), so where part of it lands on proven-empty floor the object can still
     be in the rest; a position is ruled out only when all of it does. The surviving
     positions are renormalised. Touching: the robot's footprint over what is left of the
-    obstacle's. Positions that keep all of it are summed as one convolution of the dilated
-    footprint with their weights (a shifted copy each, before)."""
+    obstacle's, each point to 5 mm (_sub_kernels). Positions that keep all of it are summed
+    as one convolution of the touched columns with their weights (a shifted copy each, before).
+
+    Worked out only over the object's neighbourhood (its points, plus the body's reach, plus
+    the shifts): drawn over the whole map, a 10 cm jar cost as much as a wall (9 Dec: 1.7 s of
+    a 2.2 s plan)."""
     if not hasattr(foot, "kernel"):
         foot = Disc(foot)
     nx, ny, cell = sp["nx"], sp["ny"], sp["cell"]
     lo = np.asarray(sp["lo"], float)
-    ij = np.unique(np.floor((np.asarray(obj["xy"], float).reshape(-1, 2) - lo[:2]) / cell).astype(int), axis=0)
-    ij = ij[(ij[:, 0] >= 0) & (ij[:, 0] < nx) & (ij[:, 1] >= 0) & (ij[:, 1] < ny)]
-    if not len(ij):
+    g = (np.asarray(obj["xy"], float).reshape(-1, 2) - lo[:2]) / cell
+    cij = np.floor(g).astype(int)
+    on = (cij[:, 0] >= 0) & (cij[:, 0] < nx) & (cij[:, 1] >= 0) & (cij[:, 1] < ny)
+    if not on.any():
         return np.zeros((foot.ns, nx, ny)), 0.0
+    g, cij = g[on], cij[on]
+    q = SUB_Q
+    sub = np.minimum(((g - cij) * q).astype(int), q - 1)
+    trip = np.unique(np.c_[cij, sub[:, 0] * q + sub[:, 1]], axis=0)     # (cell i, cell j, sub-cell)
+    ij, of_cell = np.unique(trip[:, :2], axis=0, return_inverse=True)
+    of_cell = np.asarray(of_cell).ravel()
     sg, c = float(obj.get("sigma", 0.0)), float(obj["p"])
     k = int(np.ceil(3 * sg / cell)) if sg > cell / 2 else 0
     # At most 41 x 41 trial shifts, spaced wider for a wide sigma: one per cell over +-3 sigma
@@ -340,28 +387,52 @@ def object_hit(sp, obj, foot, fl):
         return np.zeros((foot.ns, nx, ny)), 0.0
     mass = w.sum() / N.sum()
     c2 = c * mass / (c * mass + 1.0 - c) if c < 1 else 1.0
-    ks = [foot.kernel(cell, b) for b in range(foot.ns)]
-    acc = np.zeros((foot.ns, nx, ny), np.float32)
+    ks, r = _sub_kernels(foot, cell, q)
+    kk = int(np.abs(d).max())
+    # the neighbourhood: every column the body can reach a point from, at any shift (it may run
+    # past the map's edge; cut to the map at the end)
+    i0, j0 = int(ij[:, 0].min()) - r - kk, int(ij[:, 1].min()) - r - kk
+    W = (int(ij[:, 0].max()) + r + kk + 1 - i0, int(ij[:, 1].max()) + r + kk + 1 - j0)
+    kw = 2 * r + 1
+    stamp = _stamps(foot, ks, cell)    # around a point: column = point - offset, so mirrored
+
+    def touched(tr, di=0, dj=0):
+        """(ns, W) uint8: columns whose body reaches any of the points tr (cell i, j, sub). A
+        few hundred points: the body's columns stamped at each; more: one dilation per sub-cell
+        place and shape over the neighbourhood."""
+        out = np.zeros((foot.ns,) + W, np.uint8)
+        ti, tj = tr[:, 0] + di - i0 - r, tr[:, 1] + dj - j0 - r     # stamp corner (the kernel's -r)
+        if len(tr) <= STAMP_MAX:
+            for a_, b_, sc in zip(ti, tj, tr[:, 2]):
+                out[:, a_:a_ + kw, b_:b_ + kw] |= stamp[sc]
+            return out
+        for sc in np.unique(tr[:, 2]):
+            m = tr[:, 2] == sc
+            F = np.zeros(W, np.uint8)
+            F[ti[m] + r, tj[m] + r] = 1
+            for b in range(foot.ns):
+                out[b] |= cv2.dilate(F, ks[sc][b], borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        return out
+
+    acc = np.zeros((foot.ns,) + W, np.float32)
     full = (w > 0) & keep.all(-1)
     part = (w > 0) & ~full & keep.any(-1)
     if full.any():
-        # sum over shifts d of w(d) * dilated footprint moved by d = a convolution
-        kk = int(np.abs(d).max())
+        # sum over shifts d of w(d) * touched columns moved by d = a convolution
         Wk = np.zeros((2 * kk + 1, 2 * kk + 1), np.float32)
         Wk[DI[full] + kk, DJ[full] + kk] = w[full]
         Wk = np.ascontiguousarray(Wk[::-1, ::-1])           # filter2D correlates
-        F = np.zeros((nx, ny), np.float32)
-        F[ij[:, 0], ij[:, 1]] = 1.0
-        for b, K in enumerate(ks):
-            whole = cv2.dilate(F, K, borderType=cv2.BORDER_CONSTANT, borderValue=0)
-            acc[b] += cv2.filter2D(whole, -1, Wk, borderType=cv2.BORDER_CONSTANT)
+        whole = touched(trip).astype(np.float32)
+        for b in range(foot.ns):
+            acc[b] += whole[b] if kk == 0 else cv2.filter2D(whole[b], -1, Wk, borderType=cv2.BORDER_CONSTANT)
     for a, b_ in zip(*np.nonzero(part)):
-        F = np.zeros((nx, ny), np.float32)
-        F[I[a, b_][keep[a, b_]], J[a, b_][keep[a, b_]]] = 1.0
-        for b, K in enumerate(ks):
-            acc[b] += w[a, b_] * cv2.dilate(F, K, borderType=cv2.BORDER_CONSTANT, borderValue=0)
-    Hm = acc / w.sum()
-    return c2 * np.clip(Hm, 0.0, 1.0), c2
+        acc += w[a, b_] * touched(trip[keep[a, b_][of_cell]], int(DI[a, b_]), int(DJ[a, b_]))
+    Hm = np.zeros((foot.ns, nx, ny), np.float32)
+    a0, b0 = max(0, i0), max(0, j0)
+    a1, b1 = min(nx, i0 + W[0]), min(ny, j0 + W[1])
+    Hm[:, a0:a1, b0:b1] = c2 * np.clip(acc[:, a0 - i0:a1 - i0, b0 - j0:b1 - j0] / w.sum(), 0.0, 1.0)
+    obj["win"] = (slice(None), slice(a0, a1), slice(b0, b1))    # zero outside: hit_chance works there only
+    return Hm, c2
 
 
 def hit_chance(sp, P, prob, psig, r_robot, objects=(), fl=None, readings=(), foot=None):
@@ -392,13 +463,12 @@ def hit_chance(sp, P, prob, psig, r_robot, objects=(), fl=None, readings=(), foo
     # occupied in one drive while the cameras mapped 0-2 points (8 Dec 2026), and every
     # route through fog cost 5x.
     n_free = int((~unknown).sum())
-    occ = set()
-    for o in objects:
-        for px, py in np.asarray(o["xy"], float).reshape(-1, 2):
-            i, j = int((px - lo[0]) // cell), int((py - lo[1]) // cell)
-            if 0 <= i < nx and 0 <= j < ny:
-                occ.add((i, j))
-    prior = (len(occ) + 1) / (len(occ) + n_free + 2)
+    n_occ = 0
+    if len(objects):
+        ij = np.floor((np.concatenate([np.asarray(o["xy"], float).reshape(-1, 2) for o in objects]) - lo[:2]) / cell).astype(int)
+        ij = ij[(ij[:, 0] >= 0) & (ij[:, 0] < nx) & (ij[:, 1] >= 0) & (ij[:, 1] < ny)]
+        n_occ = len(np.unique(ij[:, 0] * ny + ij[:, 1]))
+    prior = (n_occ + 1) / (n_occ + n_free + 2)
     if sp.get("unknown_prior") is not None:
         # set by the caller when another model already carries what nothing has seen (blankets.py:
         # fog objects at even odds, floor outside the cameras' pictures as a blocking object)
@@ -460,11 +530,15 @@ def hit_chance(sp, P, prob, psig, r_robot, objects=(), fl=None, readings=(), foo
             for o in objects:
                 Hm, o["p_clipped"] = object_hit(sp, o, foot, fl)
                 o["hit"] = Hm                            # for the re-plan record (PlanLog)
+                win = o.pop("win", (slice(None),) * 3)   # where Hm can be above zero
                 m = o.get("fog")
                 if m:
-                    fog_by[m] = Hm if m not in fog_by else np.maximum(fog_by[m], Hm)
+                    if m not in fog_by:
+                        fog_by[m] = Hm.copy()
+                    else:
+                        np.maximum(fog_by[m][win], Hm[win], out=fog_by[m][win])
                 else:
-                    clear_obj *= 1.0 - Hm
+                    clear_obj[win] *= 1.0 - Hm[win]
             if fog_by:
                 F = np.stack(list(fog_by.values()))
                 n = (F > 0).sum(0)

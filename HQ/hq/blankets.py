@@ -317,7 +317,7 @@ class BlanketMap:
             P = np.array(l["p"])
             if l["k"] == "spike" and P[:, 2].max() >= self.band[0] and P[:, 2].min() <= self.band[1]:
                 n_spike += 1
-                out.append(dict(xy=g["dense"](P, STEP / 2)[:, :2], h=float(min(P[:, 2].max(), self.band[1])),
+                out.append(dict(xy=g["dense"](P, STEP / 4)[:, :2], h=float(min(P[:, 2].max(), self.band[1])),
                                 p=P_SOLID if P[:, 2].max() >= self.sure_h else P_FOG, sigma=0.0, kind="spike", o=l["o"],
                                 **({} if P[:, 2].max() >= self.sure_h else {"fog": "blankets"})))
         summary = dict(edge_map=version, map_age_s=round(time.time() - self.map_t, 0), objects=len(objs),
@@ -330,8 +330,13 @@ class BlanketMap:
         return out + out_obj, dict(summary, status=self.status, **self.job(), fired_s_ago=0.0)
 
     def _footprint(self, g, v, f, band=None):
-        """Floor points (every STEP m) under the part of a mesh in a height band (default the
-        robot's), and its top."""
+        """Floor points under the part of a mesh in a height band (default the robot's), and its
+        top: the outline itself, a point every STEP / 4, and the STEP grid points inside it.
+
+        The outline was drawn as STEP pixels (cv2.polylines): the pixels the line crosses, up to
+        1.6 cm outside the shape (9 Dec: 20-40% of each solid's points outside it; box 1 by 1.6 cm,
+        the coffee jar by 0.9 cm, a quarter of the 20 cm gap between them). Points along the
+        outline at 5 mm let a body corner reach at most 2.5 mm between two of them."""
         band = self.band if band is None else band
         if not v or band[1] <= band[0]:
             return np.zeros((0, 2)), 0.0
@@ -351,8 +356,18 @@ class BlanketMap:
         for p in polys:                         # thin parts: keep their outline too
             cv2.polylines(mask, [np.round((p - lo) / STEP * 8).astype(np.int32)], True, 1, 1, shift=3)
         ys, xs = np.nonzero(mask)
+        grid = np.c_[lo[0] + xs * STEP, lo[1] + ys * STEP]
+        # inside: within an odd number of the outlines (holes are outlines inside outlines)
+        n_in = sum(np.array([cv2.pointPolygonTest(p.astype(np.float32).reshape(-1, 1, 2), (float(x), float(y)), False) >= 0
+                             for x, y in grid], int) for p in polys) if len(grid) else np.zeros(0, int)
+        edge = []
+        for p in polys:
+            q = np.vstack([p, p[:1]])
+            for a, b in zip(q[:-1], q[1:]):
+                m = max(1, int(np.ceil(np.linalg.norm(b - a) / (STEP / 4))))
+                edge.append(a + (b - a) * (np.arange(m) / m)[:, None])
         top = float(min(np.asarray(M.to_mesh().vert_properties)[:, 2].max(), band[1]))
-        return np.c_[lo[0] + xs * STEP, lo[1] + ys * STEP], top
+        return np.vstack([np.concatenate(edge), grid[np.asarray(n_in) % 2 == 1]]), top
 
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
