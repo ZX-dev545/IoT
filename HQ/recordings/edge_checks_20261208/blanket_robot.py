@@ -1,0 +1,176 @@
+"""Blankets fired from the robot. The map (3D edges) comes from the fixed cameras; the blanket comes
+from wherever the robot is, so it updates as the robot moves.
+
+The blanket leaves a point at the robot (its centre, at the ToF sensor's height) and travels outward;
+where it meets an object it is, locally, a sheet square-on to the robot's line of sight. An edge lying
+across that line catches the sheet and the sheet wraps round it. An edge whose free end points along
+the line of sight (towards or away from the robot) meets the sheet end-on and pokes straight through:
+a spike (a cable, a rail). So, walking in from each free end of an edge, segments within ANGLE of the
+robot's line of sight are spikes; everything else wraps. ANGLE = 45 degrees: each piece is classed by
+whichever it is closer to, along the line of sight or across it. (30 degrees, the corner tolerance, was
+tried first: the cable by box 2 curves near the robot, where sight lines swing fast, and its last 15 cm
+sat at 39 degrees, so it counted as "across" and held the cable's other side in place.)
+An end counts as held only if something lying ACROSS the line of sight touches it (within 4.5 px in
+cam1 at a compatible height): a cable's twin side, also pointing at the robot, does not hold it.
+
+Closed form, as for the cameras: the region hidden from the robot behind the taut blanket is the convex
+hull of the wrapping edge points plus each slid away from the robot along its line of sight.
+  solid = hidden from the robot AND from both cameras AND above the floor
+          (the robot's blanket shapes the side facing the robot; what the cameras see past the
+          object clips its stream);
+  fog   = hidden from both cameras but in front of the robot's taut blanket (nothing has seen
+          whether it is empty).
+Usage (from HQ/): python recordings/edge_checks_20261208/blanket_robot.py
+"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from blanket_common import *
+import manifold3d as m3d
+from scipy.spatial import Delaunay
+from scipy.spatial import cKDTree
+
+ANGLE = float(os.environ.get("ANGLE", 45))
+TOUCH = 4.5          # px in cam1: an edge end within one blur reach of another edge is joined, not free
+STEP, FAR = 0.01, 10.0
+CFG = json.load(open(HQ + "/config.json"))
+EYE_H = CFG["tof"]["mount_mm"][2] / 1000           # 0.17 m
+BODY = np.array(CFG["robot"]["body_mm"]) / 1000      # 0.23 x 0.168 x 0.16 m
+rows = [json.loads(l) for l in open(f"{HQ}/{J['run']}/scene.jsonl")]
+RB = rows[J["tick"]]["robot"]
+ROBOT = np.array(RB["centre"][:2]); YAW = RB["yaw"]
+
+# --- objects: chains, nested outlines merged (as in blanket.py) ---
+ch = np.array([e["chain"] for e in E])
+uv1 = {c: CAMS[0].project(np.concatenate([dense(P3[i], STEP) for i in np.nonzero(ch == c)[0]]))[0] for c in sorted(set(ch))}
+par = {c: c for c in uv1}
+def root(c):
+    while par[c] != c: c = par[c]
+    return c
+zr = {c: (min(P3[i][:, 2].min() for i in np.nonzero(ch == c)[0]), max(P3[i][:, 2].max() for i in np.nonzero(ch == c)[0])) for c in uv1}
+for a in uv1:
+    for b in uv1:
+        if a == b or min(zr[a][1], zr[b][1]) < max(zr[a][0], zr[b][0]): continue
+        try: inside = (Delaunay(uv1[b]).find_simplex(uv1[a]) >= 0).mean()
+        except Exception: inside = 0
+        if inside > 0.5: par[root(a)] = root(b)
+OBJ = np.array([root(c) for c in ch])
+
+# --- what touches each edge end: another edge passing within TOUCH px of it in cam1 at a compatible
+# height (within 2 sd of the two heights combined, the rule used for joining throughout). Whether that
+# touch HOLDS the end depends on the robot: only a segment lying across its line of sight does.
+def dense_seg(P, step=0.003):
+    out, sid = [P[:1]], [0]
+    for k, (a_, b_) in enumerate(zip(P[:-1], P[1:])):
+        n = max(1, int(np.ceil(np.linalg.norm(b_ - a_) / step)))
+        out.append(a_ + (b_ - a_) * np.linspace(0, 1, n + 1)[1:, None]); sid += [k] * n
+    return np.concatenate(out), np.array(sid)
+DS = [dense_seg(P) for P in P3]
+SD = [float(np.median(e["zsd"])) for e in E]
+owner = np.concatenate([np.full(len(d[0]), i) for i, d in enumerate(DS)])
+segof = np.concatenate([d[1] for d in DS]); zof = np.concatenate([d[0][:, 2] for d in DS])
+tree = cKDTree(np.concatenate([CAMS[0].project(d[0])[0] for d in DS]))
+TOUCHES = []
+for i, P in enumerate(P3):
+    ends = []
+    for X in (P[0], P[-1]):
+        u = CAMS[0].project(X[None])[0][0]
+        hit = {(int(owner[k]), int(segof[k])) for k in tree.query_ball_point(u, TOUCH)
+               if owner[k] != i and abs(zof[k] - X[2]) <= 2 * np.hypot(SD[i], SD[owner[k]])}
+        ends.append(sorted(hit))
+    TOUCHES.append(ends)
+
+
+def in_robot(X, O, yaw):
+    c, s = np.cos(yaw), np.sin(yaw); d = X[:, :2] - O
+    lx, ly = d @ [c, s], d @ [-s, c]
+    return (np.abs(lx) <= BODY[0] / 2 + 0.02) & (np.abs(ly) <= BODY[1] / 2 + 0.02) & (X[:, 2] <= BODY[2] + 0.02)
+
+
+def classify(O3):
+    """Per edge: a label per straightened segment: 'wrap', 'spike' or 'robot' (the robot's own edges)."""
+    ALONG = []
+    for P in P3:
+        mid = (P[:-1] + P[1:]) / 2
+        t = P[1:] - P[:-1]; t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-12
+        d = mid - O3; d /= np.linalg.norm(d, axis=1, keepdims=True)
+        ALONG.append(np.abs(np.sum(t * d, 1)) >= np.cos(np.radians(ANGLE)))
+    lab = []
+    for i, P in enumerate(P3):
+        seg = ["wrap"] * (len(P) - 1)
+        mid = (P[:-1] + P[1:]) / 2
+        rob = in_robot(mid, O3[:2], YAW_NOW)
+        along = ALONG[i]
+        for end, order in ((0, range(len(seg))), (1, range(len(seg) - 1, -1, -1))):
+            if any(not ALONG[j][k] for j, k in TOUCHES[i][end]): continue      # held by something across the line
+            for k in order:
+                if not along[k]: break
+                seg[k] = "spike"
+        lab.append(["robot" if r else s for s, r in zip(seg, rob)])
+    return lab
+
+
+def hidden(P, C):
+    d = P - C; return m3d.Manifold.hull_points(np.vstack([P, C + d / np.linalg.norm(d, axis=1, keepdims=True) * FAR]))
+
+
+def one_side(P, C):
+    """The closed form needs the object entirely on one side of some plane through the viewpoint."""
+    u = (P - C) / np.linalg.norm(P - C, axis=1, keepdims=True); m = u.mean(0); m /= np.linalg.norm(m)
+    return (u @ m).min() > 0.05
+
+
+above = m3d.Manifold.cube((40, 40, 20)).translate((-20, -20, 0))
+mesh = lambda M: (lambda m: (np.asarray(m.vert_properties)[:, :3].round(4).tolist(), np.asarray(m.tri_verts).tolist()))(M.simplify(0.002).to_mesh())
+CAM_H = {}                                            # camera hidden regions don't depend on the robot
+
+
+def blankets(O2, yaw):
+    global YAW_NOW
+    YAW_NOW = yaw
+    O3 = np.r_[O2, EYE_H]
+    lab = classify(O3)
+    lines, objs = [], []
+    for o in sorted(set(OBJ)):
+        pts = []
+        for i in np.nonzero(OBJ == o)[0]:
+            P = P3[i]
+            for k, s in enumerate(lab[i]):
+                lines.append(dict(p=P[k:k + 2].round(4).tolist(), k=s, o=int(o)))
+                if s == "wrap": pts.append(dense(P[k:k + 2], STEP))
+        if not pts: continue
+        P = np.unique(np.concatenate(pts).round(4), axis=0)
+        if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
+        if not one_side(P, O3): continue
+        key = (int(o), P.tobytes())
+        if key not in CAM_H: CAM_H[key] = hidden(P, CAMS[0].centre) ^ hidden(P, CAMS[1].centre) ^ above
+        HC = CAM_H[key]
+        solid = HC ^ hidden(P, O3); fog = HC - solid
+        if HC.volume() < 1e-6: continue
+        (sv, sf), (fv, ff) = mesh(solid), mesh(fog)
+        objs.append(dict(o=int(o), top=float(P[:, 2].max()), solid=round(solid.volume() * 1e3, 3), fog=round(fog.volume() * 1e3, 3),
+                         sv=sv, sf=sf, fv=fv, ff=ff))
+    return lines, objs
+
+
+# robot positions: where it really is at this tick, then a drive round box 1 over open floor (stops
+# picked in cam1's picture and dropped onto the floor), facing along the drive. Each stop's clearance
+# to the nearest raised edge point (not the robot's own) is printed.
+STOPS_PX = [(370, 350), (480, 280), (580, 270), (545, 405)]
+def floor_pt(u, v):
+    r = CAMS[0].ray(np.array([[u, v]], float))[0]; C = CAMS[0].centre
+    return (C + (-C[2] / r[2]) * r)[:2]
+raised = np.concatenate([dense(P, 0.02) for P in P3]); raised = raised[raised[:, 2] > 0.02]
+raised = raised[~in_robot(raised, ROBOT, YAW)]
+POS = [(ROBOT, YAW)]
+for u, v in STOPS_PX:
+    q = floor_pt(u, v); POS.append((q, float(np.arctan2(*(q - POS[-1][0])[::-1]))))
+for q, _ in POS:
+    print(f"stop ({q[0]:+.2f}, {q[1]:+.2f}) m: nearest raised edge point {100 * np.linalg.norm(raised[:, :2] - q, axis=1).min():.0f} cm away")
+OUT = []
+for q, yaw in POS:
+    lines, objs = blankets(q, yaw)
+    ns = sum(1 for l in lines if l["k"] == "spike")
+    print(f"robot at ({q[0]:+.2f}, {q[1]:+.2f}) m: {len(objs)} objects, spike segments {ns}/{len(lines)}; "
+          + "; ".join(f"obj {b['o']} solid {b['solid']:.2f} L fog {b['fog']:.2f} L" for b in sorted(objs, key=lambda b: -b['solid'])[:6]))
+    OUT.append(dict(robot=[round(float(q[0]), 4), round(float(q[1]), 4), EYE_H], yaw=float(yaw), lines=lines, objs=objs))
+json.dump(dict(positions=OUT, cams=J["cams"], body=BODY.tolist(), angle=ANGLE), open(D + "blanket_robot_300.json", "w"), separators=(",", ":"))
