@@ -54,6 +54,7 @@ class BlanketMap:
         self.json = os.path.join(self.dir, "edges.json")
         self.buf, self.still_at = [], None
         self.proc, self.started, self.job_t = None, 0.0, None
+        self.first_posed = None
         self.ns, self.version, self.map_t, self.loading = None, 0, None, False
         self.cache = None
         self.sticky = np.zeros((0, 6))         # (midpoint, unit direction) of sticky spike segments
@@ -82,8 +83,13 @@ class BlanketMap:
             else:
                 self.status = f"edge map failed (see {LIVE_REL}/edge_map.log)"
         posed = len(cams) >= 2 and all(getattr(c, "R", None) is not None for c in cams[:2])
-        # wait for 8 still frames to average, unless the robot keeps moving (then any frame, after 2 periods)
-        ready = len(self.buf) >= 8 or now - self.started >= 2 * self.period + 10
+        if posed and self.first_posed is None:
+            self.first_posed = now
+        # wait for 8 still frames to average, unless the robot keeps moving (then any frame, after 2
+        # periods). Counted from the last job, or for the first one from when both cameras were
+        # placed: counted from 0 the first map always started at once, on one frame (9 Dec)
+        since = max(self.started, self.first_posed or now)
+        ready = len(self.buf) >= 8 or now - since >= 2 * self.period + 10
         if self.proc is None and not self.loading and posed and ready and now - self.started >= self.period:
             self._start(cams, robot, now)
 
