@@ -7,7 +7,9 @@ across that line catches the sheet and the sheet wraps round it. An edge whose f
 the line of sight (towards or away from the robot) meets the sheet end-on and pokes straight through:
 a spike (a cable, a rail). So, walking in from each free end of an edge, segments within ANGLE of the
 robot's line of sight are spikes; everything else wraps. Spikes stick: once a segment has poked
-through from a place the robot has been, it stays a spike from then on (no volume there). ANGLE = 45 degrees: each piece is classed by
+through from a place the robot has been, starting from an end that touches no other edge at all, it
+stays a spike from then on (no volume there). Spikes from ends that touch something (e.g. a box corner
+seen end-on) only count from where the robot is now. ANGLE = 45 degrees: each piece is classed by
 whichever it is closer to, along the line of sight or across it. (30 degrees, the corner tolerance, was
 tried first: the cable by box 2 curves near the robot, where sight lines swing fast, and its last 15 cm
 sat at 39 degrees, so it counted as "across" and held the cable's other side in place.)
@@ -103,18 +105,21 @@ def classify(O3):
         seg = ["wrap"] * (len(P) - 1)
         mid = (P[:-1] + P[1:]) / 2
         rob = in_robot(mid, O3[:2], YAW_NOW)
-        along = ALONG[i]
+        along = ALONG[i]; stick = set()
         for end, order in ((0, range(len(seg))), (1, range(len(seg) - 1, -1, -1))):
             if any(not ALONG[j][k] for j, k in TOUCHES[i][end]): continue      # held by something across the line
             for k in order:
                 if not along[k]: break
                 seg[k] = "spike"
+                # sticky only if the walk began at an end touching nothing at all: free from every
+                # viewpoint. An end touching other edges (a box corner) is held from some other place.
+                if not TOUCHES[i][end]: stick.add(k)
         if STICKY:
             # once a spike, always a spike: from some place the robot has been, this segment met the
             # blanket end-on and poked through, which shows there is no volume there; moving does not
             # bring that volume back
             for k in range(len(seg)):
-                if seg[k] == "spike": SPIKES_SEEN.add((i, k))
+                if k in stick: SPIKES_SEEN.add((i, k))
                 elif (i, k) in SPIKES_SEEN: seg[k] = "spike"
         lab.append(["robot" if r else s for s, r in zip(seg, rob)])
     # a whole object with at least half its edge points inside the robot's box is the robot (its own
