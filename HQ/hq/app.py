@@ -654,9 +654,9 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
     if blankets:                # blankets fired from the robot on a background edge map (blankets.py)
         from .blankets import BlanketMap
         blanket_map = BlanketMap(cfg)
-        print("blankets on: 3D edges from both cameras in the background (about a minute each, on the "
-              "latest frames); blankets fired from the robot become obstacles for the planner "
-              "(solid; fog at even odds; spikes)")
+        print("blankets on: one 3D edge map from both cameras at the start (a few minutes, robot switched "
+              "off and still), kept for the run; blankets fired from the robot become obstacles for the "
+              "planner (solid; fog at even odds; spikes)")
     tof_rx = free = None
     if replay:
         from .tof import FreeSpace

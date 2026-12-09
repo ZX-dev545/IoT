@@ -47,8 +47,11 @@ def fine_space(sp, cell=FINE_CELL):
 
 
 class BlanketMap:
-    def __init__(self, cfg, period=PERIOD_S):
-        self.cfg, self.period = cfg, period
+    def __init__(self, cfg, period=PERIOD_S, once=True):
+        # once: one edge map, made at the start while the robot is switched off and still, then
+        # kept for the run. Remade while it drove (9 Dec), each map had the robot in its pictures
+        # wherever it had stopped, and lost whatever stood right against it.
+        self.cfg, self.period, self.once = cfg, period, once
         self.dir = os.path.join(HQ, *LIVE_REL.split("/"))
         os.makedirs(self.dir, exist_ok=True)
         self.json = os.path.join(self.dir, "edges.json")
@@ -81,7 +84,8 @@ class BlanketMap:
         if pos is None or self.still_at is None or np.linalg.norm(pos - self.still_at) > STILL_M:
             self.buf = []
             self.still_at = pos
-        self.buf = (self.buf + [[im.copy() for im in imgs]])[-8:]
+        if not (self.once and (self.version >= 1 or self.loading)):
+            self.buf = (self.buf + [[im.copy() for im in imgs]])[-8:]
         if self.proc is not None and self.proc.poll() is not None:
             ok = self.proc.returncode == 0 and os.path.exists(self.json + ".next")
             self.proc = None
@@ -93,6 +97,9 @@ class BlanketMap:
                 threading.Thread(target=self._load, args=(self.job_t,), daemon=True).start()
             else:
                 self.status = f"edge map failed (see {LIVE_REL}/edge_map.log)"
+        if self.once and (self.version >= 1 or self.loading):
+            self.buf = []                        # the map is made: no more frames to keep
+            return
         posed = len(cams) >= 2 and all(getattr(c, "R", None) is not None for c in cams[:2])
         if posed and self.first_posed is None:
             self.first_posed = now
@@ -203,7 +210,8 @@ class BlanketMap:
         """Progress for the dashboard: seconds the edge map has been running (None if idle),
         how long the last one took, and the still frames gathered for the next."""
         return dict(job_s=round(time.time() - self.started) if self.proc is not None else None,
-                    last_job_s=self.last_job_s, frames=len(self.buf), loading=bool(self.loading))
+                    last_job_s=self.last_job_s, loading=bool(self.loading),
+                    frames=None if self.once and self.version >= 1 else len(self.buf))
 
     def objects(self, robot, sp=None):
         """Planner objects (planner.object_hit) from blankets fired at the robot's pose, and a summary.
