@@ -53,7 +53,7 @@ const MAP_LAYERS = [
   { key: "beam", label: "ToF beam", c: "#ff7a59", d: "Latest ToF reading", m: 1, v: 1 },
   { key: "changes", label: "Changes this tick", c: "conic-gradient(#ffd24a 0 25%,#2f8fe0 0 50%,#38d39f 0 75%,#ff5a36 0)", d: "Map changes this tick, by method", m: 0, v: 1 },
   { key: "path", label: "Goal and path", c: "#ff4fd8", d: "Goal and planned path", m: 1, v: 1 },
-  { key: "replan", label: "Last change of plan", c: "#9aa4ae", d: "Previous path at the last re-plan, and where it got worse", m: 1, v: 1 },
+  { key: "replan", label: "Last change of plan", c: "#9aa4ae", d: "Previous path at the last re-plan; red where worse", m: 1, v: 1 },
   { key: "clear", label: "Turning circle", c: "rgba(56,211,159,.5)", d: "Circle swept turning on the spot", m: 0, v: 1 },
   { key: "cams", label: "Cameras", c: "#aab4c0", d: "Camera positions and fields of view", m: 1, v: 1 },
   { key: "grid", label: "Floor grid", c: "#3a4552", d: "10 cm floor grid; origin where the robot was first seen", m: 1, v: 1 },
@@ -110,7 +110,7 @@ function makePanel(id, title) {
               legend: $(".legend", p), readout: $(".readout", p), hint: $(".hint", p), msg: $(".overlay-msg", p) };
   const focus = el(`<button class="iconbtn" title="Show this view large">⤢ Focus</button>`);
   focus.onclick = () => { st.main = id; localStorage.setItem("hq.main", id); placePanels(); };
-  const layers = el(`<button class="iconbtn" title="Choose what is drawn, with what each thing means">Layers ▾</button>`);
+  const layers = el(`<button class="iconbtn" title="Choose the layers drawn; descriptions per layer">Layers ▾</button>`);
   layers.onclick = e => { e.stopPropagation(); openMenu(P, id === "map" ? "map" : "cam"); };
   P.tools.append(layers, focus); P.focusBtn = focus;
   return P;
@@ -150,7 +150,7 @@ function legendHTML(kind) {
   const L = kind === "map" ? MAP_LAYERS : CAM_LAYERS, ff = L.find(l => l.group && layerOn(kind, l.key));
   return L.filter(l => layerOn(kind, l.key) && l.key !== "grid" && l.key !== "hq" && !l.group)
     .map(l => `<span title="${esc(l.d)}"><i style="background:${l.c}"></i>${esc(l.label)}</span>`).join("")
-    + (ff ? `<span title="${esc(ff.d)}"><i style="background:#5adc5a"></i>Floor</span><span><i style="background:#ff4646"></i>Standing up</span><span title="The robot, and where the other camera's picture of it lands once laid on the floor: set aside, not judged"><i style="background:#38d39f"></i>Robot, set aside</span>`
+    + (ff ? `<span title="${esc(ff.d)}"><i style="background:#5adc5a"></i>Floor</span><span><i style="background:#ff4646"></i>Standing up</span><span title="Robot, plus the other camera's view of the robot laid on the floor: set aside, not judged"><i style="background:#38d39f"></i>Robot, set aside</span>`
       + (kind === "cam" ? `<span><i style="background:#222"></i>Pictures don't overlap</span>` : ffStatus(ff.key.slice(3))) : "");
 }
 // What became of one method in one fit. Each method starts from the one before it (poses,
@@ -749,14 +749,14 @@ function pills() {
     const L = S.link;
     if (L) {
       const cls = L.age_s == null ? "bad" : L.age_s < 5 ? "ok" : L.age_s < 15 ? "warn" : "bad";
-      out.push(`<span class="pill ${cls}" title="Robot command link (UDP): last reply and its round trip. HQ pings it every 2 s when idle"><i></i>Robot ${L.age_s == null ? "no reply yet" : L.age_s < 5 ? `<span class="k">link</span> ${L.rtt_ms} ms` : `silent ${ago(L.age_s)}`}</span>`);
+      out.push(`<span class="pill ${cls}" title="Robot command link (UDP): last reply and round trip. Ping every 2 s when idle"><i></i>Robot ${L.age_s == null ? "no reply yet" : L.age_s < 5 ? `<span class="k">link</span> ${L.rtt_ms} ms` : `silent ${ago(L.age_s)}`}</span>`);
     } else out.push(`<span class="pill"><i></i>Robot <span class="k">${S.mode?.replay ? "replay" : "not connected"}</span></span>`);
     for (const [n, c] of Object.entries(S.threads?.cams || {})) {
       const cls = c.age_s > 5 ? "bad" : c.fps < 0.4 ? "warn" : "ok";
-      out.push(`<span class="pill ${cls}" title="Frames reaching HQ from this camera, and the age of the one used"><i></i>${esc(n)} ${f(c.fps, 1)} <span class="k">fps</span> ${ago(c.age_s)} <span class="k">old</span></span>`);
+      out.push(`<span class="pill ${cls}" title="Frame rate from this camera, and age of the frame in use"><i></i>${esc(n)} ${f(c.fps, 1)} <span class="k">fps</span> ${ago(c.age_s)} <span class="k">old</span></span>`);
     }
     const lc = S.livecal, n = lc?.registered?.length || 0;
-    out.push(`<span class="pill ${n >= 2 ? "ok" : n ? "warn" : "bad"}" title="Cameras that have placed themselves (no calibration: from the robot marker, the A4 sheet and corners they agree on)"><i></i>${n}/${(S.cam_imgs || []).length} <span class="k">cameras placed</span></span>`);
+    out.push(`<span class="pill ${n >= 2 ? "ok" : n ? "warn" : "bad"}" title="Cameras placed (no calibration: from the robot marker, the A4 sheet and shared corners)"><i></i>${n}/${(S.cam_imgs || []).length} <span class="k">cameras placed</span></span>`);
   }
   $("#pills").innerHTML = out.join("");
 }
@@ -798,10 +798,10 @@ const TECHS = [
       series: camNames(S).map((k, i) => ({ label: k, c: CAM_COLOURS[i % 4], dash: i % 2 ? "4 3" : null, get: r => r.cam_cm?.[k] })) }] },
   { name: "A4 sheet", how: "ChArUco detection, then dense ECC against the rendered sheet",
     tables: () => [evTable(null, ["sheet"], [["squares seen", e => e.f.squares ?? "–"], ["corner pairs", e => e.f.corner_pairs]])] },
-  { name: "Consensus search", how: "which corner pairs between the cameras one placement explains",
+  { name: "Consensus search", how: "corner pairs between the cameras explained by one placement",
     tables: () => [evTable(null, ["consensus"], [["cameras", e => esc(e.f.pair)], ["pairs explained", e => e.f.corners], ["on the sheet", e => e.f.sheet],
       ["edges", e => e.f.edges], ["moved", e => `${e.f.moved_deg}°`], ["", e => e.f.ambiguous ? '<span class="tag warn">ambiguous</span>' : ""]])] },
-  { name: "Floor mapping between the cameras", how: "where the floor in one picture lands in the other: a homography from the poses, then refined",
+  { name: "Floor mapping between the cameras", how: "floor in one picture mapped onto the other: homography from the poses, then refined",
     mission: S => [fitChosen(), fitContribution()],
     tables: S => [fitPictures(), fitContribution(),
       evTable("Every fit", ["floor"], [["cameras", e => esc((e.f.cams || []).join(" → "))],
@@ -810,7 +810,7 @@ const TECHS = [
       ["SIFT + RANSAC on floor texture", e => e.f.sift ? fres(e.f.sift, `${e.f.sift.inliers} inliers`) : na()],
       ["direct alignment (ECC), judged on the sheet", e => e.f.direct ? fres(e.f.direct, `${e.f.direct.med0 != null ? `sheet ${e.f.direct.med0} → ${e.f.direct.med ?? "–"}` : ""}${e.f.direct.used ? `, moved ${e.f.direct.moved_px} px` : e.f.direct.why ? `, ${esc(e.f.direct.why)}` : ""}`) : na()],
       ["kept", e => `<b>${e.f.final_res ?? "–"}</b>`]], 4)],
-    charts: () => [{ title: "Corners removed or weakened per tick, floor seen through them", unit: "", agg: "max", series: [{ label: "weakened", c: "#6ec6ff", get: nOf("cam_seen_through") }, { label: "removed", c: "#2f8fe0", dash: "4 3", get: nOf("cam_removed") }] },
+    charts: () => [{ title: "Corners removed or weakened per tick (floor seen through)", unit: "", agg: "max", series: [{ label: "weakened", c: "#6ec6ff", get: nOf("cam_seen_through") }, { label: "removed", c: "#2f8fe0", dash: "4 3", get: nOf("cam_removed") }] },
       { title: "Corner candidates rejected as floor per tick", unit: "", agg: "max", series: [{ label: "rejected", c: "#9aa4ae", get: r => r.filt ? r.filt[0] - r.filt[1] : null }] }] },
   { name: "Corner matching between the cameras", how: "candidates on epipolar lines, then each filter in turn",
     tables: () => [filterTable()],
@@ -824,8 +824,8 @@ const TECHS = [
     charts: S => [
       { title: "Camera position uncertainty, with the robot's evidence", unit: "cm", agg: "last",
         series: camNames(S).flatMap((k, i) => [{ label: `${k} cameras alone`, c: CAM_COLOURS[i % 4], dash: "4 3", get: r => r.clip?.cam0_cm?.[k] }, { label: `${k} with robot evidence`, c: CAM_COLOURS[i % 4], get: r => r.clip?.cam_cm?.[k] }]) },
-      { title: "Corners whose uncertainty was cut", unit: "", agg: "last", series: [{ label: "corners", c: "#ff9f43", get: r => r.clip?.cut }] }] },
-  { name: "Time-of-flight wall map", how: "each reading one thing somewhere on its arc (2/3 real by Laplace's rule), moved off cells later beams pass through; one vote per distinct pose",
+      { title: "Corners with uncertainty cut", unit: "", agg: "last", series: [{ label: "corners", c: "#ff9f43", get: r => r.clip?.cut }] }] },
+  { name: "Time-of-flight wall map", how: "each reading: one obstacle somewhere on the arc (2/3 real by Laplace's rule), moved off cells later beams pass through; one vote per distinct pose",
     charts: () => [{ title: "Wall cells", unit: "", agg: "last", series: [{ label: "likely (>50%)", c: "#ff5a36", get: r => r.tof_likely }, { label: "firm (>80%)", c: "#ffb38a", dash: "4 3", get: r => r.tof_firm }] }] },
   { name: "Planner", how: "A* on length ÷ chance the way is clear",
     charts: () => [{ title: "Planned path length", unit: "m", agg: "last", series: [{ label: "path", c: "#ff4fd8", get: r => r.path_m }] }] },
@@ -843,7 +843,7 @@ function fitPictures() {
       const fitTxt = !m ? "not run" : k === "pairs" ? (failed && m.why ? esc(m.why) : `${m.inliers} of ${m.offered} inliers`) : k === "sift" ? `${m.inliers} inlier${m.inliers === 1 ? "" : "s"}${failed ? ", 25 needed" : ""}` : k === "direct" ? `sheet ${m.med0 ?? "–"} → ${m.med ?? "–"}, moved ${m.moved_px ?? "–"} px` : "";
       const fs = fitStatus(e, k), status = fs.cls === "ok" ? '<span class="tag ok">used for the map</span>' : `<span class="faint">${esc(fs.s)}</span>`;
       return `<tr title="${esc(d)}"><td>${esc(name)}</td><td class="num">${failed ? "–" : m.res?.toFixed(3) ?? "–"}</td><td class="num">${failed ? "–" : pct(m.floor)}</td><td class="num">${failed ? "–" : pct(m.standing)}</td>
-        <td class="num faint">${m ? fitTxt : ""}</td><td>${status}</td><td>${failed || !to ? "" : `<button class="mini" data-fitlayer="${k}" title="Show what this method calls floor and standing on the map and the camera views">${layerOn("map", `ff_${k}`) && layerOn("cam", `ff_${k}`) ? "hide" : "show"}</button>`}</td></tr>`; }).join("")}</table></div>`; }).join("");
+        <td class="num faint">${m ? fitTxt : ""}</td><td>${status}</td><td>${failed || !to ? "" : `<button class="mini" data-fitlayer="${k}" title="Show floor and standing cells from this method on the map and camera views">${layerOn("map", `ff_${k}`) && layerOn("cam", `ff_${k}`) ? "hide" : "show"}</button>`}</td></tr>`; }).join("")}</table></div>`; }).join("");
 }
 // "show" turns the method's layer on in the map and the camera views alike
 document.addEventListener("click", e => {
@@ -860,7 +860,7 @@ function fitChosen() {
   return `<div class="tscroll"><table class="events"><tr><th>cameras</th><th>method used</th><th>disagreement</th><th>floor</th><th>standing</th><th>fitted</th></tr>
     ${dirs.map(([dir, e]) => { const k = e.f.kept, m = e.f[k] || {};
       return `<tr><td>${esc(dir)}</td><td>${esc(METHODS.find(x => x[0] === k)?.[1] || k)}</td><td class="num">${e.f.final_res ?? "–"}</td><td class="num">${pct(m.floor)}</td><td class="num">${pct(m.standing)}</td><td class="num">${new Date(e.t * 1000).toLocaleTimeString()}</td></tr>`; }).join("")}</table></div>
-    <button class="mini" data-fitlayer="kept" title="Show what the mapping calls floor and standing on the map and the camera views">${on ? "hide" : "show on the map and cameras"}</button>`;
+    <button class="mini" data-fitlayer="kept" title="Show floor and standing cells from the mapping on the map and camera views">${on ? "hide" : "show on the map and cameras"}</button>`;
 }
 // What the kept mapping put on the map: it decides which pixels are floor, so it rejects corner
 // candidates on the floor and removes corners a camera sees floor through.
@@ -868,7 +868,7 @@ function fitContribution() {
   const rows = H.rows; if (!rows.length) return "";
   const sum = f => rows.reduce((a, r) => a + (f(r) || 0), 0), last = rows.at(-1);
   const items = [["Corner candidates rejected as floor", r => r.filt ? r.filt[0] - r.filt[1] : 0], ["Corners weakened: floor seen through", nOf("cam_seen_through")], ["Corners removed: floor seen through", nOf("cam_removed")]];
-  return `<div class="sub-h">What it put on the map</div><table class="events"><tr><th></th><th>last tick</th><th>whole run</th></tr>
+  return `<div class="sub-h">Added to the map</div><table class="events"><tr><th></th><th>last tick</th><th>whole run</th></tr>
     ${items.map(([n, g]) => `<tr><td>${esc(n)}</td><td class="num">${g(last) || 0}</td><td class="num">${sum(g).toLocaleString()}</td></tr>`).join("")}</table>`;
 }
 function camNames(S) { return Object.keys(S.livecal?.sigma || {}); }
@@ -895,7 +895,7 @@ function filterTable() {
   const tot = FILTERS.map((_, i) => rows.reduce((a, r) => a + (r.filt[i] || 0), 0)), last = rows.at(-1).filt;
   return `<div class="tscroll"><table class="events"><tr><th>stage</th><th>keeps</th><th>last tick</th><th>whole run</th><th>of previous</th></tr>
     ${FILTERS.map(([n, d], i) => `<tr><td>${esc(n)}</td><td class="faint">${esc(d)}</td><td class="num">${last[i]}</td><td class="num">${tot[i].toLocaleString()}</td><td class="num">${i && tot[i - 1] ? pct1(tot[i] / tot[i - 1]) : ""}</td></tr>`).join("")}</table></div>
-    <div class="sub-h">What it put on the map</div><table class="events"><tr><th></th><th>last tick</th><th>whole run</th></tr>
+    <div class="sub-h">Added to the map</div><table class="events"><tr><th></th><th>last tick</th><th>whole run</th></tr>
       ${[["New corners", "cam_new"], ["Corners matched again (firmer)", "cam_again"]].map(([n, k]) => `<tr><td>${n}</td><td class="num">${H.rows.at(-1).n?.[k] ?? 0}</td><td class="num">${H.rows.reduce((a, r) => a + (r.n?.[k] || 0), 0).toLocaleString()}</td></tr>`).join("")}</table>
     <div class="faint small">${rows.length} ticks</div>`;
 }
@@ -933,7 +933,7 @@ function lineChart(spec) {
   }
   let dmax = 0, any = false; for (const a of vals) for (const v of a) if (v != null) { any = true; if (v > dmax) dmax = v; }
   if (!any) return `<div class="chart-empty">${esc(spec.title)}: not used yet</div>`;
-  if (dmax === 0) return `<div class="chart-empty">${esc(spec.title)}: nothing added yet</div>`;
+  if (dmax === 0) return `<div class="chart-empty">${esc(spec.title)}: none added yet</div>`;
   const ymax = spec.unit === "%" ? Math.min(100, niceCeil(dmax)) : niceCeil(dmax);
   const X = i => PL + (nb > 1 ? bx[i] / (nb - 1) : 0) * (CW - PL - PR), Y = v => PT + (1 - v / ymax) * (CH - PT - PB);
   const paths = vals.map((a, k) => {
@@ -1001,7 +1001,7 @@ function timingNode(c, path, depth, maxv) {
   const cell = (lbl, v, tip) => `<div class="lt-v"${tip ? ` title="${esc(tip)}"` : ""}><span class="lt-l">${lbl}</span><span class="num">${v}</span></div>`;
   const head = `<div class="lt-name"${kids.length ? ` data-fold="${esc(key)}"` : ""} title="${c.calls != null ? `${c.calls} call${c.calls === 1 ? "" : "s"} this tick` : ""}">${esc(c.name)}${kids.length ? ` <span class="faint">(${kids.length})</span>` : ""}</div>
     <div class="lt-bar"><span class="bar"><span style="width:${100 * Math.min(1, c.med / maxv)}%"></span><span class="p90" style="width:${100 * Math.max(0, Math.min(1, c.p90 / maxv) - Math.min(1, c.med / maxv))}%"></span></span></div>
-    <div class="lt-vals">${cell("now", fms(c.last))}${cell("median", fms(c.med))}${cell("p90", fms(c.p90))}${cell("of tick", pctS(c.share), "median share of the median tick")}${cell("of swing", pctS(c.var_share), "share of the tick-to-tick variation it explains: cov(method, tick) / var(tick)")}${c.per_n ? cell("per work", perN(c), "fitted ms per item of work it did (corners, points, cells, nodes)") : ""}</div>`;
+    <div class="lt-vals">${cell("now", fms(c.last))}${cell("median", fms(c.med))}${cell("p90", fms(c.p90))}${cell("of tick", pctS(c.share), "median share of the median tick")}${cell("of swing", pctS(c.var_share), "share of tick-to-tick variation explained: cov(method, tick) / var(tick)")}${c.per_n ? cell("per work", perN(c), "fitted ms per item of work (corners, points, cells, nodes)") : ""}</div>`;
   return `<div class="lt-node lt-d${Math.min(depth, 3)}">${head}${kids.length ? `<div class="lt-kids">${kids.map((k, i) => timingNode(k, `${path}/${k.name}`, depth + 1, maxv)).join("")}</div>` : ""}</div>`;
 }
 function timingCard(S) {
@@ -1039,7 +1039,7 @@ function planCard(S) {
   const turnTxt = ok(d.turn_m_per_rad) ? `Turning: ${(d.turn_m_per_rad * 100).toFixed(0)} cm/rad (${d.moves && d.moves.turn >= 3 && d.moves.forward >= 3 ? "measured" : "from body width"}).` : "";
   const about = `cost = metres ÷ chance of getting through, plus the starting turn. ${turnTxt}`;
   const way = (n, w, old) => `<tr><td>${n}</td><td>${old ? `${w.cost_then ?? "–"} → <b>${w.cost_now}</b>` : `<b>${w.cost}</b>`}</td><td>${w.length}</td><td>${w.turn_deg}°</td><td${old && w.blocked_at ? ' class="warnc" title="blocked here"' : ""}>${pct(w.max_p)}</td></tr>`;
-  const ev = c => [...(c.tof_cells || []).slice(0, 2).map(t => `<span title="a ${t.d_mm ?? "–"} mm reading ${t.age_s != null ? ago(t.age_s) + " ago" : ""}: ${pct(t.p)} real, ${pct(t.within)} of its ${t.cells}-cell arc within reach (nearest ${Math.round(t.dist_m * 100)} cm), ${t.misses} beams through it since">ToF ${t.d_mm ?? "–"} mm, ${t.age_s != null ? ago(t.age_s) : "–"} ago, ${pct(t.p)} real, ${pct(t.within)} of arc in reach</span>`),
+  const ev = c => [...(c.tof_cells || []).slice(0, 2).map(t => `<span title="a ${t.d_mm ?? "–"} mm reading ${t.age_s != null ? ago(t.age_s) + " ago" : ""}: ${pct(t.p)} real, ${pct(t.within)} of the ${t.cells}-cell arc within reach (nearest ${Math.round(t.dist_m * 100)} cm), ${t.misses} beams through since">ToF ${t.d_mm ?? "–"} mm, ${t.age_s != null ? ago(t.age_s) : "–"} ago, ${pct(t.p)} real, ${pct(t.within)} of arc in reach</span>`),
     ...(c.objects || []).map(o => `obstacle (${f(o.xy[0])}, ${f(o.xy[1])}) ${pct(o.p)} real ±${Math.round(o.sigma * 100)} cm`)].join("<br>");
   const culprit = c => { const ch = Object.entries(c.sources).filter(([, v]) => Math.abs(v[1] - v[0]) > 0.005);
     return `<div><span class="xy">(${f(c.xy[0])}, ${f(c.xy[1])}) ${c.turning ? "turning" : c.heading_deg != null ? `facing ${c.heading_deg}°` : ""}</span>
@@ -1109,7 +1109,7 @@ function blanketProgress(S) {
   } else if (b.loading) bar = `<div class="muted">Edge map done; loading…</div>`;
   else bar = `<div class="muted">${esc(b.status || "")}${b.frames != null && b.frames < 8 ? ` · ${b.frames}/8 frames` : ""}</div>`;
   const now = have ? `<div><b>Edge map ${b.edge_map}</b> · ${Math.round(b.map_age_s / 60)} min old · ${b.objects} objects · ${b.solid_l} L solid · ${b.fog_l} L fog · ${b.spikes} spikes</div>`
-    : `<div class="status-line warn">Mapping: no blankets yet. Driving starts when they're in.</div>`;
+    : `<div class="status-line warn">Mapping: no blankets yet. Driving starts once blankets are in.</div>`;
   return `<div class="blanket-prog">${now}${bar}</div>`;
 }
 let srcPending = null;          // {src, t}: what was just clicked, until HQ reports it (or 5 s)
@@ -1148,7 +1148,7 @@ function sideMission(S) {
     ["Robot heading", r ? deg(r.yaw) : "–", r ? `${r.views} camera view${r.views > 1 ? "s" : ""}` : ""],
     ["Reprojection error", ok(lc.rms_px) ? `${f(lc.rms_px, 2)} px` : "–", `rms over ${lc.keyframes ?? 0} keyframes`],
     ["Obstacle vs robot", ok(m.point_sigma_rel_m) ? `± ${(m.point_sigma_rel_m * 100).toFixed(1)} cm` : "–", "Monte Carlo over camera poses (shared error cancels)"],
-    ["Obstacle, absolute", ok(m.point_sigma_abs_m) ? `± ${(m.point_sigma_abs_m * 100).toFixed(1)} cm` : "–", "what the map's blur shows"],
+    ["Obstacle, absolute", ok(m.point_sigma_abs_m) ? `± ${(m.point_sigma_abs_m * 100).toFixed(1)} cm` : "–", "from the map's blur"],
     ["ToF range", "± 3% of range", "VL53L0X, 25° field of view"],
   ];
   return `
@@ -1215,7 +1215,7 @@ function sideDev(S) {
     ${S.drive?.plan ? `<div class="status-line">${esc(S.drive.plan)}</div>` : ""}
     ${hz?.objects?.length ? `<table class="grid" style="margin-top:8px"><tr><th>obstacle at</th><th>height</th><th>±σ rel.</th><th>p seen</th><th>p clipped</th></tr>
       ${hz.objects.map(o => `<tr><td>${f(o.xy[0])}, ${f(o.xy[1])}</td><td>${f(o.h)} m</td><td>${(o.sigma * 100).toFixed(1)} cm</td><td>${f(o.p)}</td><td>${f(o.p_clipped)}</td></tr>`).join("")}</table>
-      <div class="muted" style="font-size:12px;margin-top:6px">p clipped: chance it is real once the positions that overlap proven-empty space are ruled out (Bayes).</div>` : '<div class="muted">no obstacles</div>'}
+      <div class="muted" style="font-size:12px;margin-top:6px">p clipped: chance of being real once positions overlapping proven-empty space are ruled out (Bayes).</div>` : '<div class="muted">no obstacles</div>'}
   </div>
   <div class="card"><h3>Camera placement</h3>
     <table class="kv">
@@ -1234,7 +1234,7 @@ function sideDev(S) {
       <tr><td>Poses counted</td><td class="v">${S.tof_obs?.counted ?? 0} (${S.tof_obs?.repeats ?? 0} repeats ignored)</td></tr>
     </table>
   </div>
-  <div class="card"><h3>Console <span class="sub">what HQ printed</span></h3><div id="console"></div></div>
+  <div class="card"><h3>Console <span class="sub">HQ output</span></h3><div id="console"></div></div>
   <div class="card"><h3>Raw data</h3>
     <div>${chips(Object.entries(S).map(([k, v]) => `${esc(k)} <span class="faint">${(JSON.stringify(v) || "").length.toLocaleString()} B</span>`))}</div>
     <div style="margin-top:8px">${chips('<a href="/scene.json" target="_blank">scene.json</a>', '<a href="/log.json" target="_blank">log.json</a>')}</div>
@@ -1287,7 +1287,7 @@ addEventListener("pointerup", () => { if (sidePress) { sidePress = false; setTim
 function renderSide() {
   if (sidePress) return;
   const S = st.S, side = $("#side");
-  if (!S?.t) { side.innerHTML = `<div class="card"><h3>Waiting for HQ</h3><div class="muted">Start it with <span class="mono">python -m hq run</span>; this page fills in as soon as the first frames arrive.</div></div>`; return; }
+  if (!S?.t) { side.innerHTML = `<div class="card"><h3>Waiting for HQ</h3><div class="muted">Start HQ with <span class="mono">python -m hq run</span>; the page fills in once the first frames arrive.</div></div>`; return; }
   const top = side.scrollTop, con = $("#console"), conTop = con?.scrollTop, conAtEnd = con ? con.scrollTop + con.clientHeight >= con.scrollHeight - 4 : true;
   side.innerHTML = st.mode === "dev" ? sideDev(S) : sideMission(S);
   side.querySelectorAll(".card > h3").forEach(h => { h.dataset.fold = `${st.mode}:${h.childNodes[0]?.textContent.trim() || ""}`; });
@@ -1314,8 +1314,8 @@ setInterval(pollLog, 2000);
 function metas() {
   const S = st.S; if (!S) return;
   const sp = S.space, [lo, hi] = S.region || [[0, 0], [0, 0]];
-  mapP.meta.innerHTML = S.region ? chips(`${(hi[0] - lo[0]).toFixed(1)} × ${(hi[1] - lo[1]).toFixed(1)} m`, sp && `${sp.cell * 100} cm cells`) : "waiting for the cameras to place themselves";
-  mapP.msg.textContent = S.region ? "" : "No map yet: the cameras place themselves once they see the robot's marker.";
+  mapP.meta.innerHTML = S.region ? chips(`${(hi[0] - lo[0]).toFixed(1)} × ${(hi[1] - lo[1]).toFixed(1)} m`, sp && `${sp.cell * 100} cm cells`) : "waiting for camera placement";
+  mapP.msg.textContent = S.region ? "" : "No map yet: camera placement starts on first sight of the robot marker.";
   for (const n of st.cams) {
     const P = panels[n], sg = S.livecal?.sigma?.[n], d2 = S.cam2d?.[n] || {};
     P.meta.innerHTML = chips(sg ? `placed ±${sg.pos_cm} cm ±${sg.angle_deg}°` : "not placed yet", `${f(d2.fps, 1)} fps`, `frame ${ago(d2.frame_age_s)} old`, d2.marker ? "robot seen" : "robot not seen", layerOn("cam", "hq") && "HQ's picture");

@@ -176,7 +176,7 @@ def draw(img, segs, items, scale=1.0, font=0.38, summary=None):
         y0 = int(np.clip(m[1] + th / 2, th + 1, img.shape[0] - 2))
         _put(img, t, (x0, y0), col, font)
     c = lambda k, ok: counts.get((k, ok), 0)
-    line = (f"kept {c('ring', True)} points (rings), {c('edge', True)} edges between them, {c('sheet', True)} "
+    line = (f"kept {c('ring', True)} points (rings), {c('edge', True)} edges between points, {c('sheet', True)} "
             f"sheet corners (small rings); rejected (x) "
             f"{c('ring', False)} points; {c('corner', True)} map corners (dots)")
     _put(img, line, (6, img.shape[0] - 8), (230, 230, 230), 0.4)

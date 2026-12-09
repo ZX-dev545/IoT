@@ -50,7 +50,7 @@ class RobotLink:
         if not self.resolve():
             if not wait:
                 raise SystemExit(f"Can't find '{host}' on the network. Is the robot on and on the same Wi-Fi?")
-            print(f"robot: '{host}' not on the network yet; mapping without it, and connecting when it appears")
+            print(f"robot: '{host}' not on the network yet; mapping without the robot, connecting on arrival")
         self.timeout = timeout
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(timeout)
@@ -197,7 +197,7 @@ def explain_tof(d):
         print("  ToF: sensor found and running now.")
     elif not d[1]:
         print("  ToF: nothing answers on the I2C bus (SDA=IO2, SCL=IO0). Check, in order: sensor VCC on 3V3,\n"
-              "       GND, SDA/SCL not swapped, XSHUT tied to 3V3, and the sensor's power LED if it has one.")
+              "       GND, SDA/SCL not swapped, XSHUT tied to 3V3, and the sensor's power LED (if fitted).")
     elif "29" in d[1]:
         print("  ToF: a device answers at 0x29 (the VL53L1X address) but the sensor didn't start.\n"
               "       Possibly a VL53L0X or VL6180X instead of a VL53L1X: check the chip/board marking.")

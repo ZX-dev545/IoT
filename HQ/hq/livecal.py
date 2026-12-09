@@ -120,7 +120,7 @@ class LiveCal:
                 self.may_move = flag
                 self.move_warning = None
                 self.log("[livecal] cameras may move: " + ("ON - each placement pass replaces the last; "
-                         "a camera that disagrees is re-placed" if flag else
+                         "a disagreeing camera is re-placed" if flag else
                          "OFF - cameras taken as still: placement evidence adds up, poses settle"))
 
     def fix(self):
@@ -307,10 +307,10 @@ class LiveCal:
                         x["sig"][k] = None
                     if not hasattr(self, "why_not"):
                         self.why_not = {}
-                    self.why_not[k] = f"its sightings disagreed by {chi:.0f} sigma (moved?)"
-                    self.log(f"[livecal] {self.cams[k].name}: placement doesn't fit its sightings "
+                    self.why_not[k] = f"sightings disagreed by {chi:.0f} sigma (moved?)"
+                    self.log(f"[livecal] {self.cams[k].name}: placement doesn't fit the camera's sightings "
                              f"({chi:.1f} sigma): moved, or too few spread-out views; "
-                             f"keeping its latest {min(2, len(mine))} sightings and gathering afresh")
+                             f"keeping the latest {min(2, len(mine))} sightings and gathering afresh")
             self._trusted = [r and (self.chi is not None and self.chi <= 3.0) or t
                              for r, t in zip(self.registered, getattr(self, "_trusted", [False] * self.n))]
             self.version += 1
@@ -331,7 +331,7 @@ class LiveCal:
             worst = sorted(d.get("detail", []), key=lambda x: -x["shape_px"] - np.hypot(*x["shift_px"]))[:3]
             for x in worst:                               # the three sightings that fit worst
                 self.log(f"[livecal]   {x['cam']} kf{x['kf']}: marker {x['size_obs_px']} px seen, {x['size_pred_px']} px predicted; "
-                         f"whole marker off by {x['shift_px']} px, corners besides that {x['shape_px']} px")
+                         f"whole marker off by {x['shift_px']} px, remaining corner error {x['shape_px']} px")
 
     def _first_cam(self):
         st = self.stops[0] if self.stops else None
@@ -466,7 +466,7 @@ class LiveCal:
             k, e = max(bad, key=lambda b_: b_[1])
             who = self.cams[k].name if len(reg) >= 3 and len(bad) == 1 else "the cameras"
             msg = (f"{who} disagree{'s' if who != 'the cameras' else ''} with the fit by {e:.0f} px. Cameras are "
-                   f"taken as still, so nothing is re-placed: if one was moved, switch 'cameras may move' on")
+                   f"taken as still, so no re-placement: after moving a camera, switch 'cameras may move' on")
             if msg.split(" by ")[0] != (self.move_warning or "").split(" by ")[0]:
                 self.log("[livecal] " + msg)
             self.move_warning = msg
@@ -485,7 +485,7 @@ class LiveCal:
             self._restart()
 
     def _restart(self):
-        self.log("[livecal] a camera moved and two can't tell which: restarting the map "
+        self.log("[livecal] a camera moved, and two cameras can't identify the moved one: restarting the map "
                  "from the robot's current pose")
         self.stops = []
         self.registered = [False] * self.n
@@ -501,7 +501,7 @@ class LiveCal:
         self.moved = list(range(self.n))
 
     def _forget(self, k):
-        self.log(f"[livecal] {self.cams[k].name} has moved: re-registering it")
+        self.log(f"[livecal] {self.cams[k].name} has moved: re-registering")
         self.registered[k] = False
         self.scene = None
         self.scene_gen += 1
@@ -673,11 +673,11 @@ class LiveCal:
                 c.t = ts - c.R @ tw
                 self._bundle_adjust()
                 self.version += 1
-                self.log(f"[livecal] {name}: the sheet's other orientation explains more of what both "
-                         f"cameras see ({s_alt} against {s_cur}): turned round, now at {np.round(c.centre, 2)} m")
+                self.log(f"[livecal] {name}: the sheet's other orientation explains more of both cameras' "
+                         f"views ({s_alt} against {s_cur}): turned round, now at {np.round(c.centre, 2)} m")
             elif s_cur >= margin * s_alt and s_cur - s_alt >= min_gap:
                 self.flip_pending.pop(k)
-                self.log(f"[livecal] {name}: sheet orientation confirmed by what both cameras see "
+                self.log(f"[livecal] {name}: sheet orientation confirmed by both cameras' views "
                          f"({s_cur} against {s_alt} for the other)")
             else:
                 self.log(f"[livecal] {name}: sheet orientation still undecided ({s_cur} against {s_alt})")
@@ -712,7 +712,19 @@ class LiveCal:
 
     def _sheet_init(self):
         if self.sheet_pose is not None:
-            return
+            # Set once, from the first fit, it stayed: 9 Dec 17:23, cam1's first fit covered 10 of
+            # the 18 squares and put the sheet 20 cm under the floor, and through it cam1 also
+            # took the wrong one of the marker's two readings (placed +-70 cm, 26 deg); cam2 then
+            # fitted nowhere. While no other camera hangs on the sheet, a later fit by the same
+            # camera covering more squares replaces it, from the start.
+            src = getattr(self, "sheet_src", None)
+            sh = None if src is None or self.scene is None else self.scene["sheet"][src[0]]
+            alone = src is not None and sum(self.registered) == 1 and self.registered[src[0]]
+            if not (alone and sh is not None and sh["n_squares"] > src[1]):
+                return
+            self.log(f"[livecal] sheet refitted by {self.cams[src[0]].name}: {sh['n_squares']} squares "
+                     f"against {src[1]}; placing the sheet again")
+            self.sheet_pose = None
         ks = [k for k in range(self.n) if self.registered[k] and self._sheet_obs(k) is not None]
         if not ks:
             return
@@ -721,6 +733,7 @@ class LiveCal:
         c = self.cams[k]
         self._settle_marker_reading(k, Rs[:, 2])
         self.sheet_pose = (c.R.T @ Rs, c.R.T @ (ts - c.t))
+        self.sheet_src = (k, self.scene["sheet"][k]["n_squares"])
         self.log(f"[livecal] sheet found by {c.name} ({self.scene['sheet'][k]['n_squares']} squares) "
                  f"at {np.round(self.sheet_pose[1], 2)} m")
 
@@ -754,8 +767,8 @@ class LiveCal:
                 rp = self.pose(s["obs"])
                 if rp is not None:
                     s["x"] = np.array([rp[0][0], rp[0][1], rp[1]])
-        self.log(f"[livecal] {cam.name}: its view of the marker reads two ways; the other way has the "
-                 f"marker level with the sheet ({a:.0f} deg off it, against {now:.0f} deg): re-placed at "
+        self.log(f"[livecal] {cam.name}: marker view reads two ways; the other reading has the "
+                 f"marker level with the sheet ({a:.0f} deg off, against {now:.0f} deg): re-placed at "
                  f"{np.round(cam.centre, 2)} m")
 
     def _snapshot(self):
@@ -817,7 +830,7 @@ class LiveCal:
                 R_alt, t_alt = alt[2][0][k]
                 self.flip_pending[k] = dict(flip=alt[1], R=R_alt.copy(), t=t_alt.copy(), chi=(chi, alt[0]))
                 self.log(f"[livecal] {self.cams[k].name}: both sheet orientations fit the robot sightings; "
-                         f"the next scene pass decides by what both cameras see")
+                         f"the next scene pass decides from both cameras' views")
             if hasattr(self, "why_not"):
                 self.why_not.pop(k, None)
 

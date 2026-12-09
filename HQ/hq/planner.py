@@ -721,8 +721,8 @@ class PlanLog:
             plan["path"] = old_xy.tolist()
             plan["kept"] = True
             plan["length"] = old_now["length"]
-            plan["status"] = (f"kept its way: {old_now['cost']:.2f} m-equivalent from here, against "
-                              f"{new['cost']:.2f} for the other ({plan['status']})")
+            plan["status"] = (f"kept the current route: {old_now['cost']:.2f} m-equivalent from here, against "
+                              f"{new['cost']:.2f} for the new one ({plan['status']})")
             self.prev["path"] = plan["path"]
             rec.update(kind="kept", reason=f"the search offered another way ({new['cost']:.2f} m-equivalent, a "
                        f"{new['turn_deg']:.0f} deg turn first), but the current one is no dearer by the same measure "
@@ -809,5 +809,5 @@ def _reason(rec):
         if k == "tof" and tc:
             t0 = tc[0]
             why += (f" (a {t0['d_mm']} mm reading {t0['age_s']:.0f} s ago, {t0['p'] * 100:.0f}% real, "
-                    f"{t0['within'] * 100:.0f}% of its arc within the robot's reach)")
+                    f"{t0['within'] * 100:.0f}% of the arc within the robot's reach)")
     return head + why + tail

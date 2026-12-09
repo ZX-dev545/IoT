@@ -235,7 +235,7 @@ class AutoDrive:
             return
         if robot is None:
             if now - self.last_seen > self.lost_s:
-                self.status = "robot not seen: waiting (it stops by itself)"
+                self.status = "robot not seen: waiting (firmware stops the motors)"
             return
         self.last_seen = now
         if now < self.busy_until or frame_t < self.busy_until + 0.05:
@@ -285,13 +285,13 @@ class AutoDrive:
                 self.last_ack, self.busy_until = ack, time.time() + self.burst_s
                 self.bursts = [b for b in self.bursts if b[1] > now - 10] + [(now, self.busy_until)]
                 self.n_bursts += 1
-                self.status = "backing off: too close to something to turn here"
+                self.status = "backing off: too close to an obstacle to turn here"
                 return
             s = self.speed * np.sign(err)                # + = turn left (anticlockwise)
             ms = self.turn_ms(err)                        # as long as this robot needs for err
             ack, dur, what = self.link.drive(-s, s, ms=ms), ms / 1000, "turning"
             if escape is not None:
-                what = f"turning away from what the time-of-flight sees at {tof_mm} mm"
+                what = f"turning away from a time-of-flight reading at {tof_mm} mm"
         elif not tof_fresh:
             # no reading in the last half second (the link dropped, the sensor stalled): never
             # drive forward blind. 9 Dec: the last reading was 287 mm (under the clearance), the
@@ -306,8 +306,8 @@ class AutoDrive:
             # (app.py), so the next plan goes round it, starting with a turn
             self.link.stop()
             self.busy_until = time.time()
-            self.status = (f"blocked: time-of-flight sees something {tof_mm} mm ahead "
-                           f"(under {self.clearance_mm} mm) and the path runs straight at it; waiting for a re-plan")
+            self.status = (f"blocked: time-of-flight reading {tof_mm} mm ahead "
+                           f"(under {self.clearance_mm} mm), path straight ahead; waiting for a re-plan")
             return
         else:
             # steer: up to half speed difference at the turn-on-the-spot threshold
@@ -324,6 +324,6 @@ class AutoDrive:
         if ack is None:
             self.status = "robot not answering"
         elif ack.refused:
-            self.status = f"blocked: time-of-flight sees something at {ack.tof_mm} mm; re-planning"
+            self.status = f"blocked: time-of-flight reading {ack.tof_mm} mm; re-planning"
         else:
             self.status = f"{what}, {np.degrees(err):+.0f}° to the path, {plan['status']}"

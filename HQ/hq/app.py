@@ -257,7 +257,7 @@ def _map_legend(img, changes, tof_cells, shapes, tof_obs, scale=0.42, x=8, y=16)
         obs = f" from {tof_obs['counted']} poses ({tof_obs['repeats']} repeat readings not counted)" if tof_obs else ""
         lines.append((f"ToF wall: {len(p)} cells on reading arcs, {int((p > 0.5).sum())} likely (>0.5), "
                       f"{int((p > 0.8).sum())} firm (>0.8), {int((p <= 0.02).sum())} cleared{obs}", pv.TOF_WALL))
-    lines.append(("floor tint: green = robot body proved it empty, peach = ToF beam; none = cameras", None))
+    lines.append(("floor tint: green = proved empty by the robot body, peach = by the ToF beam; none = cameras", None))
     if shapes:
         from collections import Counter
         lines.append(("shapes: " + ";  ".join(f"{n} {t}" for t, n in Counter(shapes).most_common()), "#4f8cff"))
@@ -396,8 +396,8 @@ def camera_view(im, cam, lc, k, marker, segs, pts2d, matched, points, meshes, ro
         if why:
             place = f"not placed: {why}"
         elif shared < 3:
-            place = (f"not placed: robot seen still at {shared} of 3 spots - move it, "
-                     f"or let a placed camera see the sheet too")
+            place = (f"not placed: robot seen still at {shared} of 3 spots - move the robot, "
+                     f"or show the sheet to a placed camera too")
         elif why:
             place = f"not placed: {shared} sightings, but {why} - needs more spread-out spots"
         else:
@@ -607,9 +607,9 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
     cams = load_cameras(cfg, need_pose=fixed)       # intrinsics only, unless using saved poses
     names = [c.name for c in cams]
     lc = LiveCal(cfg, cams, may_move=cameras_may_move)
-    print("cameras may move: " + ("on (each placement pass replaces the last; a camera that disagrees "
+    print("cameras may move: " + ("on (each placement pass replaces the last; a disagreeing camera "
           "is re-placed)" if cameras_may_move else "off (cameras taken as still: placement evidence adds "
-          "up; switch it on in the dashboard before moving a camera)"))
+          "up; switch on in the dashboard before moving a camera)"))
     if poses:                   # replay with camera poses HQ found itself in another run
         P = json.load(open(poses))
         for c in cams:
@@ -709,11 +709,11 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
     # what the planner keeps clear: the body's rectangle where it lies relative to the
     # marker, at each heading the search moves in (planner.Footprint, body.py)
     robot_foot = None             # built about the turning point once the robot is seen (_loop)
-    print("No calibration: the cameras place themselves from the robot marker whenever they see it, "
-          "and the map starts at once, blurry where it is unsure. Click on the floor in the viewer "
-          "to send the robot there (right-click to stop); it plans around what the map holds and "
-          "re-plans as the map and its time-of-flight sensor learn more. "
-          "Where the robot is first seen is the map origin." + ("" if auto else
+    print("No calibration: camera placement comes from the robot marker on each sighting; "
+          "the map starts at once, blurred where unsure. Click the floor in the viewer "
+          "to set a goal (right-click to stop); the robot plans around the map and "
+          "re-plans as the map and the time-of-flight sensor learn more. "
+          "Map origin: the robot's first sighting." + ("" if auto else
           "  (No robot.host in config: planning off.)"))
     seen_version = seen_epoch = -1
     settled = []
@@ -1109,8 +1109,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 # map's blankets are in (a goal clicked meanwhile is kept, and driven to then)
                 mapping = blanket_map is not None and plan_src["blankets"] and blanket_map.ns is None
                 if mapping:
-                    auto.status = ("mapping: waiting for the first blankets; the goal is kept and the robot "
-                                   "sets off once they are in" if auto.goal is not None else
+                    auto.status = ("mapping: waiting for the first blankets; goal kept, driving starts "
+                                   "once blankets are in" if auto.goal is not None else
                                    "mapping: waiting for the first blankets before driving")
                 else:
                     with span("choose and send a burst"):

@@ -428,7 +428,7 @@ def consensus(c1, c2, g1, g2, sig1, sig2, lo=None, hi=None, n_starts=30, seed=0,
                turned_baseline_deg=float(np.degrees(np.arccos(np.clip(best["t"] @ t0 / base, -1, 1)))))
     if log:
         log(f"[consensus] {c1.name}-{c2.name}: best ({res['src']}) explains {res['n_points']} corner pairs, "
-            f"(of them sheet {res['n_fixed_kept']}/{res['n_fixed']}), {len(edges)} edges between them, {res['n_lines']} edge pairs, {res['n_vps']} vanishing points; runner-up {res['rival']}"
+            f"(sheet {res['n_fixed_kept']}/{res['n_fixed']}), {len(edges)} edges between the pairs, {res['n_lines']} edge pairs, {res['n_vps']} vanishing points; runner-up {res['rival']}"
             f"{' AMBIGUOUS' if ambiguous else ''}; {res['n_candidates']} candidates, {res['n_guesses']} guesses, "
             f"band {band:.0f} px; moves the placement {res['moved_deg']:.2f} deg")
     return res
