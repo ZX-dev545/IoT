@@ -219,7 +219,9 @@ class BlanketMap:
         summary = dict(edge_map=version, map_age_s=round(time.time() - self.map_t, 0), objects=len(objs),
                        solid_l=round(solid_l, 1), fog_l=round(fog_l, 1), spikes=n_spike,
                        fire_ms=round(1000 * (time.time() - t0)),
-                       lines=[dict(p=l["p"], k=l["k"]) for l in lines if l["k"] != "robot"])
+                       lines=[dict(p=l["p"], k=l["k"]) for l in lines if l["k"] != "robot"],
+                       # the blankets themselves, for the viewer: each object's solid and fog parts
+                       meshes=[dict(k=k, v=o[k[0] + "v"], f=o[k[0] + "f"]) for o in objs for k in ("solid", "fog") if o[k[0] + "v"]])
         self.cache = dict(version=version, O2=O2, yaw=yaw, objs=out, summary=summary, t=time.time())
         return out + out_obj, dict(summary, status=self.status, fired_s_ago=0.0)
 

@@ -278,3 +278,18 @@ table.events tr.sel td { background: var(--accent-dim); }
 #replay #rp-play { min-width: 34px; color: var(--accent); }
 #replay input[type=range] { flex: 1; min-width: 80px; accent-color: var(--accent); }
 #replay #rp-time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+/* ---------- loop timing as a foldable tree: name on its own line, each number with its label above ---------- */
+.lt-tree { display: flex; flex-direction: column; gap: 2px; }
+.lt-node { padding: 4px 0 4px 0; border-top: 1px solid rgba(39,48,59,.6); }
+.lt-kids { margin-left: 12px; border-left: 1px solid var(--line); padding-left: 8px; }
+.lt-node.folded > .lt-kids { display: none; }
+.lt-name { font-weight: 600; overflow-wrap: anywhere; }
+.lt-d1 > .lt-name, .lt-d2 > .lt-name, .lt-d3 > .lt-name { font-weight: 500; color: var(--muted); }
+.lt-bar { margin: 3px 0; }
+.lt-bar .bar { display: flex; height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+.lt-bar .bar > span:first-child { background: var(--accent); }
+.lt-bar .bar > .p90 { background: var(--accent-dim); }
+.lt-vals { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
+.lt-v { display: flex; flex-direction: column; min-width: 44px; }
+.lt-l { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); }

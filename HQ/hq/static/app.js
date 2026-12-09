@@ -44,6 +44,7 @@ const MAP_LAYERS = [
   { key: "corners", label: "Corner points", c: "#ffd24a", d: "Corners both cameras matched and triangulated; bright = confident (seen repeatedly)", m: 1, v: 1 },
   { key: "halos", label: "Corner uncertainty", c: "rgba(255,210,74,.35)", d: "Sphere as wide as each corner's position uncertainty relative to the robot, with the part the robot's body and ToF beam proved empty cut away (smaller, shifted; orange where cut). Absolute uncertainty while the robot is unseen", m: 0, v: 0 },
   { key: "edges", label: "Matched edges", c: "#ffe58a", d: "Straight edges matched between the cameras and triangulated", m: 1, v: 1 },
+  { key: "blankets", label: "Blankets (from the robot)", c: "linear-gradient(90deg,#f0a030 50%,#d9dee4 0)", d: "hq run --blankets: blankets fired from the robot. Solid orange: what a blanket wraps, clipped by both cameras; pale: fog, hidden from both cameras in front of the blanket (even odds). Lines: the 3D edges it wraps (teal) and spikes that poke through (red)", m: 1, v: 1 },
   { key: "fog", label: "Unknown space", c: "#b8c2cc", d: "Fog: space nothing has proven empty yet, up to the height it reaches", m: 1, v: 1 },
   { key: "unseen", label: "Unseen floor", c: "#3a3350", d: "Floor no camera has evidence for", m: 1, v: 1 },
   { key: "free", label: "Proven empty by the robot", c: "linear-gradient(90deg,#38d39f,#ffb38a)", d: "Floor the robot's own body (green) or its ToF beam (orange) proved empty", m: 0, v: 1 },
@@ -253,6 +254,11 @@ const mats = {
   halo: new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.1, depthWrite: false }),
   haloCut: new THREE.MeshBasicMaterial({ color: 0xff9f43, transparent: true, opacity: 0.22, depthWrite: false }),
   line: new THREE.LineBasicMaterial({ color: 0xffe58a, depthTest: false, transparent: true }),
+  blanketSolid: new THREE.MeshStandardMaterial({ color: 0xf0a030, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }),
+  blanketFog: new THREE.MeshBasicMaterial({ color: 0xd9dee4, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false }),
+  blanketEdge: new THREE.LineBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0.6, depthWrite: false }),
+  blanketWrap: new THREE.LineBasicMaterial({ color: 0x2ec4b6, transparent: true, depthTest: false, depthWrite: false }),
+  blanketSpike: new THREE.LineBasicMaterial({ color: 0xff3b4e, transparent: true, depthTest: false, depthWrite: false }),
   path: new THREE.LineBasicMaterial({ color: 0xff4fd8, depthTest: false }),
   goal: new THREE.MeshBasicMaterial({ color: 0xff4fd8, side: THREE.DoubleSide }),
   robot: new THREE.MeshStandardMaterial({ color: 0x38d39f }),
@@ -296,7 +302,7 @@ function buildStatic(S) {
 }
 
 function buildDynamic(S) {
-  for (const k of ["obstacles", "corners", "halos", "edges", "fog", "unseen", "free", "hazard", "tofwall", "beam", "changes", "path", "replan", "clear"]) clear(G[k]);
+  for (const k of ["obstacles", "corners", "halos", "edges", "blankets", "fog", "unseen", "free", "hazard", "tofwall", "beam", "changes", "path", "replan", "clear"]) clear(G[k]);
   // with the pictures on the floor underneath, the layers over them are thinner, so what
   // is there shows through (unseen floor: 55% -> 25%; fog: 12% -> 6%)
   const photo = layerOn("map", "photo");
@@ -369,16 +375,23 @@ function buildDynamic(S) {
   }
   if (S.lines?.length) {
     const lp = S.lines.flatMap(([a, b]) => [V(...a), V(...b)]);
-    const segs = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(lp), mats.line); segs.renderOrder = 10; G.edges.add(segs);
+    const segs = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(lp), mats.line); segs.renderOrder = 20; G.edges.add(segs);
   }
-  // blankets fired from the robot (hq run --blankets): the 3D edges they wrap (teal) and the spikes
-  // that poke through (red)
-  for (const [k, col] of [["wrap", 0x2ec4b6], ["spike", 0xe63946]]) {
+  // blankets fired from the robot (hq run --blankets): solid and fog volumes, then the 3D edges
+  // they wrap (teal) and the spikes that poke through (red). Lines are transparent-pass and drawn
+  // last: an opaque line is drawn before every see-through layer, which then painted over it.
+  for (const m of S.blankets?.meshes || []) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(m.v.flat(), 3)); g.setIndex(m.f.flat()); g.computeVertexNormals();
+    const solid = m.k === "solid", mesh = new THREE.Mesh(g, solid ? mats.blanketSolid : mats.blanketFog);
+    mesh.renderOrder = solid ? 6 : 5; G.blankets.add(mesh);
+    if (solid) { const e = new THREE.LineSegments(new THREE.EdgesGeometry(g, 25), mats.blanketEdge); e.renderOrder = 7; G.blankets.add(e); }
+  }
+  for (const [k, mat] of [["wrap", mats.blanketWrap], ["spike", mats.blanketSpike]]) {
     const ls = (S.blankets?.lines || []).filter(l => l.k === k);
     if (!ls.length) continue;
-    const segs = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ls.flatMap(l => [V(...l.p[0]), V(...l.p[1])])),
-      new THREE.LineBasicMaterial({ color: col, depthTest: false }));
-    segs.renderOrder = 10; G.edges.add(segs);
+    const segs = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ls.flatMap(l => [V(...l.p[0]), V(...l.p[1])])), mat);
+    segs.renderOrder = 20; G.blankets.add(segs);
   }
   if (S.tof?.beam) {
     const [a, b] = S.tof.beam;
@@ -937,11 +950,16 @@ function perN(c) {                      // how the time grows with the work done
   const v = q.ms_per * u;
   return `<span title="least-squares fit over the last ticks: ${fms(q.base_ms)} ms + ${q.ms_per} ms per item; r = ${q.r}; ${q.n_last} items this tick">${v >= 0 ? "+" : ""}${fms(v)} ms / ${u}${Math.abs(q.r) < 0.5 ? ' <span class="faint">(weak)</span>' : ""}</span>`;
 }
-function timingRows(nodes, depth, maxv) {
-  return nodes.map(c => `<tr class="lt-d${Math.min(depth, 3)}"><td style="padding-left:${4 + 14 * depth}px" title="${c.calls != null ? `${c.calls} call${c.calls === 1 ? "" : "s"} this tick` : ""}">${esc(c.name)}</td>
-    <td class="lt-bar"><span class="bar"><span style="width:${100 * Math.min(1, c.med / maxv)}%"></span><span class="p90" style="width:${100 * Math.max(0, Math.min(1, c.p90 / maxv) - Math.min(1, c.med / maxv))}%"></span></span></td>
-    <td>${fms(c.last)}</td><td>${fms(c.med)}</td><td>${fms(c.p90)}</td><td>${pctS(c.share)}</td><td>${pctS(c.var_share)}</td><td>${perN(c)}</td></tr>
-    ${timingRows(c.children || [], depth + 1, maxv)}`).join("");
+// One node of the timing tree: its name on its own line, then its numbers, each with its label
+// above it (a table squeezed the names to a few characters in a narrow pane). A node with methods
+// under it folds (click its name); stages start folded, so the tree reads as a contents page.
+function timingNode(c, path, depth, maxv) {
+  const kids = c.children || [], key = `lt:${path}`;
+  const cell = (lbl, v, tip) => `<div class="lt-v"${tip ? ` title="${esc(tip)}"` : ""}><span class="lt-l">${lbl}</span><span class="num">${v}</span></div>`;
+  const head = `<div class="lt-name"${kids.length ? ` data-fold="${esc(key)}"` : ""} title="${c.calls != null ? `${c.calls} call${c.calls === 1 ? "" : "s"} this tick` : ""}">${esc(c.name)}${kids.length ? ` <span class="faint">(${kids.length})</span>` : ""}</div>
+    <div class="lt-bar"><span class="bar"><span style="width:${100 * Math.min(1, c.med / maxv)}%"></span><span class="p90" style="width:${100 * Math.max(0, Math.min(1, c.p90 / maxv) - Math.min(1, c.med / maxv))}%"></span></span></div>
+    <div class="lt-vals">${cell("now", fms(c.last))}${cell("median", fms(c.med))}${cell("p90", fms(c.p90))}${cell("of tick", pctS(c.share), "median share of the median tick")}${cell("of swing", pctS(c.var_share), "share of the tick-to-tick variation it explains: cov(method, tick) / var(tick)")}${c.per_n ? cell("per work", perN(c), "fitted ms per item of work it did (corners, points, cells, nodes)") : ""}</div>`;
+  return `<div class="lt-node lt-d${Math.min(depth, 3)}">${head}${kids.length ? `<div class="lt-kids">${kids.map((k, i) => timingNode(k, `${path}/${k.name}`, depth + 1, maxv)).join("")}</div>` : ""}</div>`;
 }
 function timingCard(S) {
   const T = S.stats?.timing_tree;
@@ -950,9 +968,8 @@ function timingCard(S) {
   const top = [...T.stages].sort((a, b) => (b.var_share ?? 0) - (a.var_share ?? 0))[0];
   return `<div class="card"><h3>Loop timing <span class="sub">median ${fms(T.tick.med)} ms, 90% under ${fms(T.tick.p90)} ms, over ${T.ticks} ticks</span></h3>
     ${top?.var_share != null ? `<div class="muted small" style="margin-bottom:6px">Most of the tick-to-tick swing: <b>${esc(top.name)}</b> (${pctS(top.var_share)}).</div>` : ""}
-    <div class="tscroll"><table class="grid lt"><tr><th>stage / method</th><th></th><th>now</th><th>median</th><th>p90</th><th title="median share of the median tick">of tick</th><th title="share of the tick-to-tick variation it explains: cov(method, tick) / var(tick)">of swing</th><th title="fitted ms per item of work it did (corners, points, cells, nodes)">per work</th></tr>
-    ${T.stages.map((st_, i) => `<tbody id="lt-${i}">${timingRows([st_], 0, maxv)}</tbody>`).join("")}</table></div>
-    <div class="faint small" style="margin-top:6px">ms. Bar: median, lighter to the 90th percentile. "of swing" adds up to 100% over the stages: a stage with a small median can still be what makes ticks slow.</div></div>`;
+    <div class="lt-tree">${T.stages.map(st_ => timingNode(st_, st_.name, 0, maxv)).join("")}</div>
+    <div class="faint small" style="margin-top:6px">ms. Click a stage to open its methods. Bar: median, lighter to the 90th percentile. "of swing" adds up to 100% over the stages: a stage with a small median can still be what makes ticks slow.</div></div>`;
 }
 
 // ---- Why the plan changed (planner.PlanLog) ----
@@ -1136,7 +1153,7 @@ let consoleHTML = "";
 const FOLD_DEFAULT = new Set(["mission:Accuracy", "mission:Map", "mission:Techniques", "mission:Loop timing", "mission:System",
   "dev:Techniques", "dev:Map changes this tick", "dev:Camera streams", "dev:Raw data", "plan:recent"]);
 const folds = JSON.parse(localStorage.getItem("hq.fold") || "{}");
-const isFolded = k => k in folds ? folds[k] : FOLD_DEFAULT.has(k) || k.startsWith("tech:");
+const isFolded = k => k in folds ? folds[k] : FOLD_DEFAULT.has(k) || k.startsWith("tech:") || k.startsWith("lt:");
 function applyFolds(root) { root.querySelectorAll("[data-fold]").forEach(h => h.parentElement.classList.toggle("folded", isFolded(h.dataset.fold))); }
 document.addEventListener("click", e => {
   const h = e.target.closest?.("[data-fold]"); if (!h || e.target.closest("button, a, input")) return;
