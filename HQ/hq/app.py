@@ -31,6 +31,7 @@ from . import cornerfilters as cf
 from .sparse3d import detect_corners
 from .view3d import View3D
 from . import planner
+from . import chance_graph
 from .body import centre as body_centre, corners as body_corners, geometry as body_geometry
 
 
@@ -649,7 +650,8 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
     # what the planner plans around (switchable in the dashboard, POST /sources): the cameras'
     # corner-cluster obstacles, the blankets, the time-of-flight readings, and the guess for
     # columns nothing has seen (off with blankets: their fog already stands for unseen space)
-    plan_src = dict(corners=True, blankets=bool(blankets), tof=True, unknown=not blankets)
+    # graph: routes along lines of equal hit chance (chance_graph); off: the grid search (planner.plan)
+    plan_src = dict(corners=True, blankets=bool(blankets), tof=True, unknown=not blankets, graph=True)
     blanket_map = None
     if blankets:                # blankets fired from the robot on a background edge map (blankets.py)
         from .blankets import BlanketMap
@@ -750,7 +752,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
         tofmap = ToFMap(cfg)
     change_log = [] if change_log is None else change_log
     from . import provenance
-    from .spans import Timings, span
+    plan_log = planner.PlanLog()     # why the plan changed, when it did
+    graph_cache = {}                 # the equal-chance lines, kept while the obstacles stay the same
     tm = Timings()                   # stage -> method times over the last ticks (spans.py)
     plan_log = planner.PlanLog()     # why the plan changed, when it did
     tof_skipped = [0]                # ToF readings not mapped: the robot moved around them
@@ -914,7 +917,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
             lc.set_may_move(d_["may_move"])
         # --- which sources the planner uses, from the dashboard ---
         if plan_src is None:
-            plan_src = dict(corners=True, blankets=blanket_map is not None, tof=True, unknown=blanket_map is None)
+            plan_src = dict(corners=True, blankets=blanket_map is not None, tof=True, unknown=blanket_map is None, graph=True)
         for d_ in server.take_posts("/sources"):
             for k_, v_ in d_.items():
                 if k_ in plan_src and (k_ != "blankets" or blanket_map is not None):
@@ -1085,11 +1088,31 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                     # --- plan to the clicked goal on this map, and drive one step along it.
                     # Turning costs what the robot's own bursts show it costs (AutoDrive) ---
                     tmr = auto.turn_m_per_rad()
-                    with span("A* search") as s_:
-                        plan = planner.plan(sp, Pp, prob, ps, ref_xy, auto.goal, r_robot, objects=objs, foot=robot_foot,
-                                            pre=hazard, yaw=robot["yaw"], turn_m=tmr, free_rad=auto.turn,
-                                            look_m=auto.lookahead)
-                        s_["n"] = plan.get("expanded")
+                    plan = None
+                    if plan_src.get("graph", True):
+                        # routes along lines of equal hit chance (chance_graph); the grid search
+                        # below stays the fallback, and is what runs with the switch off
+                        with span("route search: equal-chance graph") as s_:
+                            try:
+                                plan = chance_graph.plan(sp, ref_xy, auto.goal, objs, robot_foot, planner.free_low(sp),
+                                                         hazard, yaw=robot["yaw"], turn_m=tmr, free_rad=auto.turn,
+                                                         r_robot=r_robot, cache=graph_cache)
+                                s_["n"] = plan.get("expanded")
+                            except Exception as e:        # never take the loop down: the grid search runs
+                                print(f"equal-chance graph failed: {e!r}; grid search instead")
+                                plan = dict(path=None, status=f"equal-chance graph failed: {e!r}")
+                    if plan is None or plan.get("path") is None:
+                        why = None if plan is None else plan["status"]
+                        lines_ = None if plan is None else plan.get("graph")
+                        with span("A* search") as s_:
+                            plan = planner.plan(sp, Pp, prob, ps, ref_xy, auto.goal, r_robot, objects=objs, foot=robot_foot,
+                                                pre=hazard, yaw=robot["yaw"], turn_m=tmr, free_rad=auto.turn,
+                                                look_m=auto.lookahead)
+                            s_["n"] = plan.get("expanded")
+                        plan["planner"] = "grid"
+                        if why is not None:
+                            plan["status"] = f"{plan['status']} (grid search; equal-chance graph: {why})"
+                            plan["graph"] = lines_
                     with span("re-plan record"):
                         plan_log.note(sp, plan, hazard, dict(robot, pos=ref_xy), auto.goal, time.time(), robot_foot.r_max,
                                       turn_m=tmr,
@@ -1282,6 +1305,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 path=None if plan is None or plan.get("path") is None else np.round(plan["path"], 3).tolist(),
                 plan=None if plan is None else plan["status"],
                 length_m=None if plan is None or plan.get("length") is None else round(plan["length"], 3),
+                planner=None if plan is None else plan.get("planner", "grid"),
+                graph=None if plan is None else plan.get("graph"),
                 turn_m_per_rad=round(auto.turn_m_per_rad(), 3),
                 # the circle turning on the spot sweeps: about the learnt turning point
                 sweep=dict(pivot=np.round(auto.pivot()[0], 4).tolist(), turns=auto.pivot()[1],

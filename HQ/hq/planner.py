@@ -797,7 +797,10 @@ class PlanLog:
         if new_path is None:
             return None
         cell = sp["cell"]
-        new = path_cost(sp, p, new_path, yaw, turn_m, free_rad)
+        # the equal-chance graph's routes are judged on its own exact measure (chance_graph.
+        # route_cost): on this grid's 8 headings the jar / box 1 gap is closed
+        judge = plan.get("judge")
+        new = judge(new_path) if judge else path_cost(sp, p, new_path, yaw, turn_m, free_rad)
         rec = dict(t=round(t, 2), robot=[round(float(pos[0]), 3), round(float(pos[1]), 3), round(float(np.degrees(yaw)), 1)],
                    new=dict(cost=round(new["cost"], 3), length=round(new["length"], 3), turn_deg=round(new["turn_deg"]),
                             max_p=round(new["max_p"], 3)),
@@ -814,7 +817,7 @@ class PlanLog:
         gap = max(float(np.min(np.linalg.norm(old_xy - q, axis=1))) for q in nP)
         if gap <= 2 * cell:
             return None
-        old_now = path_cost(sp, p, old_xy, yaw, turn_m, free_rad, p_pts=p_pts, reach=r_robot)
+        old_now = judge(old_xy) if judge else path_cost(sp, p, old_xy, yaw, turn_m, free_rad, p_pts=p_pts, reach=r_robot)
         if old_now["blocked_at"] is None and old_now["cost"] <= new["cost"]:
             plan["path"] = old_xy.tolist()
             plan["kept"] = True
@@ -841,25 +844,28 @@ class PlanLog:
                             blocked_at=None if old_now["blocked_at"] is None else np.round(old_now["blocked_at"], 3).tolist()))
         culprits = []
         if same_grid:
-            ix = (old_now["b"], old_now["ij"][:, 0], old_now["ij"][:, 1])
+            # where the old way got dearer, cell by cell: on the grid (for the graph's routes too,
+            # to name the source that changed; the decision above used the graph's own measure)
+            og = path_cost(sp, p, old_xy, yaw, turn_m, free_rad, p_pts=p_pts, reach=r_robot) if judge else old_now
+            ix = (og["b"], og["ij"][:, 0], og["ij"][:, 1])
             p0, p1 = prev["hz"][0][ix], p[ix]
             rise = p1 - p0
             seen = set()
             order = list(np.argsort(-rise))
-            if old_now["blocked_k"] is not None:         # what blocks it comes first
-                order.remove(old_now["blocked_k"])
-                order.insert(0, old_now["blocked_k"])
+            if og["blocked_k"] is not None:         # what blocks it comes first
+                order.remove(og["blocked_k"])
+                order.insert(0, og["blocked_k"])
             for k in order:
-                if len(culprits) >= 3 or (rise[k] < 0.02 and k != old_now["blocked_k"]):
+                if len(culprits) >= 3 or (rise[k] < 0.02 and k != og["blocked_k"]):
                     break
-                c = tuple(old_now["ij"][k])
+                c = tuple(og["ij"][k])
                 if any(abs(c[0] - a) + abs(c[1] - b) <= 2 for a, b in seen):
                     continue                     # one row per spot
                 seen.add(c)
-                c = (int(old_now["b"][k]), *c)   # at the heading the old way passes there
+                c = (int(og["b"][k]), *c)   # at the heading the old way passes there
                 src = {name: [round(float(prev["hz"][3][name][c]), 3), round(float(parts[name][c]), 3)]
                        for name in ("tof", "objects", "fog")}
-                xy = old_now["xy"][k]
+                xy = og["xy"][k]
                 cu = dict(xy=np.round(xy, 3).tolist(), p_then=round(float(p0[k]), 3), p_now=round(float(p1[k]), 3),
                           heading_deg=45 * c[0] if p.shape[0] == 2 * NB and c[0] < NB else None,
                           turning=bool(p.shape[0] == 2 * NB and c[0] >= NB), sources=src)

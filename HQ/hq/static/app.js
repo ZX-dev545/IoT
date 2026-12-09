@@ -49,6 +49,7 @@ const MAP_LAYERS = [
   { key: "unseen", label: "Unseen floor", c: "#3a3350", d: "Floor no camera has seen", m: 1, v: 1 },
   { key: "free", label: "Proven empty by the robot", c: "linear-gradient(90deg,#38d39f,#ffb38a)", d: "Proven empty by the robot's body (green) or ToF beam (orange)", m: 0, v: 1 },
   { key: "hazard", label: "Collision chance (planner)", c: "linear-gradient(90deg,rgba(255,170,60,.35),#ff7a1a,#ff3355)", d: "Chance of collision with the robot's turning point here", m: 1, v: 1 },
+  { key: "lines", label: "Equal-chance lines (planner)", c: "#7fd17f", d: "Lines of equal hit chance between neighbouring obstacles; routes run along them", m: 1, v: 1 },
   { key: "tofwall", label: "ToF wall", c: "#ff5a36", d: "Where ToF readings ended; brighter = more readings agree", m: 1, v: 1 },
   { key: "beam", label: "ToF beam", c: "#ff7a59", d: "Latest ToF reading", m: 1, v: 1 },
   { key: "changes", label: "Changes this tick", c: "conic-gradient(#ffd24a 0 25%,#2f8fe0 0 50%,#38d39f 0 75%,#ff5a36 0)", d: "Map changes this tick, by method", m: 0, v: 1 },
@@ -310,7 +311,7 @@ function buildStatic(S) {
 }
 
 function buildDynamic(S) {
-  for (const k of ["obstacles", "corners", "halos", "edges", "blankets", "fog", "unseen", "free", "hazard", "tofwall", "beam", "changes", "path", "replan", "clear"]) clear(G[k]);
+  for (const k of ["obstacles", "corners", "halos", "edges", "blankets", "fog", "unseen", "free", "hazard", "lines", "tofwall", "beam", "changes", "path", "replan", "clear"]) clear(G[k]);
   // with the pictures on the floor underneath, the layers over them are thinner, so what
   // is there shows through (unseen floor: 55% -> 25%; fog: 12% -> 6%)
   const photo = layerOn("map", "photo");
@@ -407,6 +408,11 @@ function buildDynamic(S) {
     const hit = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff7a59 })); hit.position.set(...b); G.beam.add(hit);
   }
   const d = S.drive;
+  for (const ln of d?.graph || []) {                 // the equal-chance lines the route search used
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ln.map(([x, y]) => V(x, y, 0.009))),
+      new THREE.LineBasicMaterial({ color: 0x7fd17f, transparent: true, opacity: 0.8, depthTest: false }));
+    l.renderOrder = 9; G.lines.add(l);
+  }
   const gl = goalNow(S), stale = goalPend && !goalPend.clear;      // a new goal is on its way: old path hidden
   if (gl) addGoalRing(G.path, gl, stale ? mats.goalPending : mats.goal);
   if (d?.path?.length > 1 && gl && !stale) addPathRibbon(G.path, d.path);
@@ -1098,8 +1104,9 @@ const SOURCES = [
   ["blankets", "Blankets", "solid, fog, spikes, outside the room", ["blankets"]],
   ["tof", "Time-of-flight", "readings", ["tofwall", "beam"]],
   ["unknown", "Unknown-space guess", "unseen space as likely occupied", ["fog", "unseen"]],
+  ["graph", "Equal-chance graph", "routes along lines of equal hit chance; off: the grid search", ["lines"]],
 ];
-const PLANNER_ALWAYS = ["hazard", "path", "replan", "clear", "free", "cams", "grid"];   // what the planner made of it, and context
+const PLANNER_ALWAYS = ["hazard", "path", "replan", "clear", "free", "cams", "grid"];   // + "lines" with the graph on   // what the planner made of it, and context
 // where the blankets are: the background edge map (about a minute a run) and what was fired
 function blanketProgress(S) {
   const b = S.blankets, ps = S.plan_sources;
