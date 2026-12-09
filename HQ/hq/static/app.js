@@ -38,49 +38,49 @@ const st = {
   cams: [], renderFps: 0,
 };
 
-// Layers: what each overlay is, in words, so the picture explains itself. Defaults per mode.
+// Layers: label, colour, one-line description, defaults per mode.
 const MAP_LAYERS = [
-  { key: "obstacles", label: "Obstacles", c: "#4f8cff", d: "Objects the cameras found: clusters of matched corners, drawn as solids", m: 1, v: 1 },
-  { key: "corners", label: "Corner points", c: "#ffd24a", d: "Corners both cameras matched and triangulated; bright = confident (seen repeatedly)", m: 1, v: 1 },
-  { key: "halos", label: "Corner uncertainty", c: "rgba(255,210,74,.35)", d: "Sphere as wide as each corner's position uncertainty relative to the robot, with the part the robot's body and ToF beam proved empty cut away (smaller, shifted; orange where cut). Absolute uncertainty while the robot is unseen", m: 0, v: 0 },
-  { key: "edges", label: "Matched edges", c: "#ffe58a", d: "Straight edges matched between the cameras and triangulated", m: 1, v: 1 },
-  { key: "blankets", label: "Blankets (from the robot)", c: "linear-gradient(90deg,#f0a030 50%,#d9dee4 0)", d: "hq run --blankets: blankets fired from the robot. Solid orange: what a blanket wraps, clipped by both cameras; pale: fog, hidden from both cameras in front of the blanket (even odds). Lines: the 3D edges it wraps (teal) and spikes that poke through (red)", m: 1, v: 1 },
-  { key: "fog", label: "Unknown space", c: "#b8c2cc", d: "Fog: space nothing has proven empty yet, up to the height it reaches", m: 1, v: 1 },
-  { key: "unseen", label: "Unseen floor", c: "#3a3350", d: "Floor no camera has evidence for", m: 1, v: 1 },
-  { key: "free", label: "Proven empty by the robot", c: "linear-gradient(90deg,#38d39f,#ffb38a)", d: "Floor the robot's own body (green) or its ToF beam (orange) proved empty", m: 0, v: 1 },
-  { key: "hazard", label: "Collision chance (planner)", c: "linear-gradient(90deg,rgba(255,170,60,.35),#ff7a1a,#ff3355)", d: "Chance the robot, with its turning point (between the wheels) here, touches something the map holds (unknown space aside: that is the fog), facing whichever way is best. The planner uses the body's real rectangle at each of 8 headings, and what it sweeps turning on the spot: red = blocked facing any way (> 50%); red outline only = blocked facing some ways, not all. See-through, so the pictures underneath show what is there", m: 1, v: 1 },
-  { key: "tofwall", label: "ToF wall", c: "#ff5a36", d: "Where time-of-flight readings ended (2 cm cells). Each reading is one thing somewhere on its 25° arc, so its cells share it: a lone reading's arc is dim, cells several readings agree on are bright; beams passing through since take their share away", m: 1, v: 1 },
-  { key: "beam", label: "ToF beam", c: "#ff7a59", d: "The latest reading, from the sensor to where it ended", m: 1, v: 1 },
-  { key: "changes", label: "Changes this tick", c: "conic-gradient(#ffd24a 0 25%,#2f8fe0 0 50%,#38d39f 0 75%,#ff5a36 0)", d: "Every map change this tick, coloured by the method that made it", m: 0, v: 1 },
-  { key: "path", label: "Goal and path", c: "#ff4fd8", d: "The clicked goal and the planned path to it", m: 1, v: 1 },
-  { key: "replan", label: "Last change of plan", c: "#9aa4ae", d: "The way the planner gave up at its last change of plan (grey, dashed, from where the robot was then) and the spots along it whose hit chance rose most (orange rings). Pick another change in the Planner decisions card", m: 1, v: 1 },
-  { key: "clear", label: "Turning circle", c: "rgba(56,211,159,.5)", d: "The circle the body sweeps turning right round on the spot, about the point it turns round (learnt from its own turns: the marker swings round it; the body centre until 3 turns are seen). A turn only needs the slice it actually sweeps clear; the robot backs off first if something is more likely than not in that slice", m: 0, v: 1 },
-  { key: "cams", label: "Cameras", c: "#aab4c0", d: "Where the cameras placed themselves, and their fields of view", m: 1, v: 1 },
-  { key: "grid", label: "Floor grid", c: "#3a4552", d: "10 cm grid on the floor (z = 0), origin where the robot was first seen", m: 1, v: 1 },
-  { key: "ff_kept", group: "floorfit", only: "mission", label: "Floor mapping", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Where the floor mapping the map uses says floor (green) or standing up (red), laid on the floor from each camera's latest fit. Floor lands where it is; anything standing is smeared away from the camera", m: 0, v: 0 },
-  { key: "ff_pose", group: "floorfit", only: "dev", label: "Floor mapping: poses only", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Where the floor mapping from the two placements alone says floor (green) or standing up (red), laid on the floor from each camera's latest fit. Floor lands where it is; anything standing is smeared away from the camera", m: 0, v: 0 },
-  { key: "ff_pairs", group: "floorfit", only: "dev", label: "Floor mapping: RANSAC on matched pairs", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the mapping fitted by RANSAC to the corners the placement search matched", m: 0, v: 0 },
-  { key: "ff_sift", group: "floorfit", only: "dev", label: "Floor mapping: SIFT + RANSAC", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the mapping fitted to SIFT features on the floor's texture", m: 0, v: 0 },
-  { key: "ff_direct", group: "floorfit", only: "dev", label: "Floor mapping: direct alignment (ECC)", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the pictures aligned directly on the sheet (no features)", m: 0, v: 0 },
-  { key: "photo", label: "Camera pictures on the floor", c: "linear-gradient(90deg,#8a6a4a,#c9b9a0)", d: "Both pictures projected onto the floor, under everything else, so the obstacles behind each patch can be seen. The floor lands true; anything standing up is smeared away from the camera that sees it (it starts where it meets the floor). Not blurred: the map and the robot are placed with the same camera poses, so near the robot the pictures line up with the map; where the two cameras disagree, things show twice. HQ draws it only while this is on (~0.2 s a tick)", m: 1, v: 1 },
+  { key: "obstacles", label: "Obstacles", c: "#4f8cff", d: "Clusters of matched corners", m: 1, v: 1 },
+  { key: "corners", label: "Corner points", c: "#ffd24a", d: "Triangulated corners; brighter = seen more often", m: 1, v: 1 },
+  { key: "halos", label: "Corner uncertainty", c: "rgba(255,210,74,.35)", d: "Corner position uncertainty, minus space the robot proved empty", m: 0, v: 0 },
+  { key: "edges", label: "Matched edges", c: "#ffe58a", d: "Edges matched between cameras", m: 1, v: 1 },
+  { key: "blankets", label: "Blankets (from the robot)", c: "linear-gradient(90deg,#f0a030 50%,#d9dee4 0)", d: "Solid (orange), fog (pale), wrapped edges (teal), spikes (red)", m: 1, v: 1 },
+  { key: "fog", label: "Unknown space", c: "#b8c2cc", d: "Space not yet proven empty", m: 1, v: 1 },
+  { key: "unseen", label: "Unseen floor", c: "#3a3350", d: "Floor no camera has seen", m: 1, v: 1 },
+  { key: "free", label: "Proven empty by the robot", c: "linear-gradient(90deg,#38d39f,#ffb38a)", d: "Proven empty by the robot's body (green) or ToF beam (orange)", m: 0, v: 1 },
+  { key: "hazard", label: "Collision chance (planner)", c: "linear-gradient(90deg,rgba(255,170,60,.35),#ff7a1a,#ff3355)", d: "Chance of collision with the robot's turning point here", m: 1, v: 1 },
+  { key: "tofwall", label: "ToF wall", c: "#ff5a36", d: "Where ToF readings ended; brighter = more readings agree", m: 1, v: 1 },
+  { key: "beam", label: "ToF beam", c: "#ff7a59", d: "Latest ToF reading", m: 1, v: 1 },
+  { key: "changes", label: "Changes this tick", c: "conic-gradient(#ffd24a 0 25%,#2f8fe0 0 50%,#38d39f 0 75%,#ff5a36 0)", d: "Map changes this tick, by method", m: 0, v: 1 },
+  { key: "path", label: "Goal and path", c: "#ff4fd8", d: "Goal and planned path", m: 1, v: 1 },
+  { key: "replan", label: "Last change of plan", c: "#9aa4ae", d: "Previous path at the last re-plan, and where it got worse", m: 1, v: 1 },
+  { key: "clear", label: "Turning circle", c: "rgba(56,211,159,.5)", d: "Circle swept turning on the spot", m: 0, v: 1 },
+  { key: "cams", label: "Cameras", c: "#aab4c0", d: "Camera positions and fields of view", m: 1, v: 1 },
+  { key: "grid", label: "Floor grid", c: "#3a4552", d: "10 cm floor grid; origin where the robot was first seen", m: 1, v: 1 },
+  { key: "ff_kept", group: "floorfit", only: "mission", label: "Floor mapping", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor (green) or standing (red), from the floor mapping in use", m: 0, v: 0 },
+  { key: "ff_pose", group: "floorfit", only: "dev", label: "Floor mapping: poses only", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping from camera poses only", m: 0, v: 0 },
+  { key: "ff_pairs", group: "floorfit", only: "dev", label: "Floor mapping: RANSAC on matched pairs", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping: RANSAC on matched corners", m: 0, v: 0 },
+  { key: "ff_sift", group: "floorfit", only: "dev", label: "Floor mapping: SIFT + RANSAC", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping: SIFT + RANSAC on floor texture", m: 0, v: 0 },
+  { key: "ff_direct", group: "floorfit", only: "dev", label: "Floor mapping: direct alignment (ECC)", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping: direct alignment on the sheet", m: 0, v: 0 },
+  { key: "photo", label: "Camera pictures on the floor", c: "linear-gradient(90deg,#8a6a4a,#c9b9a0)", d: "Camera pictures projected onto the floor (~0.2 s a tick)", m: 1, v: 1 },
 ];
 const METHODS = [["pose", "Poses only", "homography from the two camera placements"], ["pairs", "RANSAC on matched pairs", "fitted to corners the placement search matched"],
   ["sift", "SIFT + RANSAC", "fitted to SIFT features on the floor's texture"], ["direct", "Direct alignment (ECC)", "pictures aligned on the sheet, no features; kept if the sheet then agrees better"]];
 const CAM_LAYERS = [
-  { key: "robot", label: "Robot body", c: "#38d39f", d: "The robot's box where HQ places it, projected back into this picture", m: 1, v: 1 },
-  { key: "marker", label: "Marker detected", c: "#7dffc8", d: "The ArUco marker's corners as detected in this picture", m: 1, v: 1 },
-  { key: "obstacles", label: "Obstacles", c: "#4f8cff", d: "The map's obstacles projected into this picture", m: 1, v: 1 },
-  { key: "points", label: "Map corners", c: "#ffd24a", d: "The map's corners projected back; ring = absolute position uncertainty", m: 0, v: 1 },
-  { key: "detections", label: "Corner detections", c: "#5be0ff", d: "Corners found in this picture (dots) and those matched with the other camera (rings)", m: 0, v: 1 },
-  { key: "tof", label: "ToF beam and wall", c: "#ff5a36", d: "The time-of-flight beam and the wall cells it found", m: 1, v: 1 },
-  { key: "path", label: "Goal and path", c: "#ff4fd8", d: "Goal and planned path, on the floor", m: 1, v: 1 },
-  { key: "ff_kept", group: "floorfit", only: "mission", label: "Floor mapping", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Where the other camera's picture, mapped onto the floor by the mapping the map uses, agrees with this one (green: floor) or clearly doesn't (red: standing up); shaded where the pictures don't overlap. From the latest fit", m: 0, v: 0 },
-  { key: "ff_pose", group: "floorfit", only: "dev", label: "Floor mapping: poses only", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Where the other camera's picture, mapped onto the floor from the two placements alone, agrees with this one (green: floor) or clearly doesn't (red: standing up); shaded where the pictures don't overlap. From the latest fit", m: 0, v: 0 },
-  { key: "ff_pairs", group: "floorfit", only: "dev", label: "Floor mapping: RANSAC on matched pairs", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the mapping fitted by RANSAC to the corners the placement search matched", m: 0, v: 0 },
-  { key: "ff_sift", group: "floorfit", only: "dev", label: "Floor mapping: SIFT + RANSAC", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the mapping fitted to SIFT features on the floor's texture", m: 0, v: 0 },
-  { key: "ff_direct", group: "floorfit", only: "dev", label: "Floor mapping: direct alignment (ECC)", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "The same, with the pictures aligned directly on the sheet (no features)", m: 0, v: 0 },
-  { key: "grid", label: "Floor grid", c: "rgba(255,255,255,.5)", d: "25 cm grid on the floor (z = 0): where it misses floor features, the camera's placement is off", m: 0, v: 1 },
-  { key: "hq", label: "HQ's annotated picture", c: "#8d99a7", d: "Show the picture HQ draws itself (numbered matches, consensus) instead; costs HQ ~0.5 s a tick while shown", m: 0, v: 0 },
+  { key: "robot", label: "Robot body", c: "#38d39f", d: "Robot box as placed by HQ", m: 1, v: 1 },
+  { key: "marker", label: "Marker detected", c: "#7dffc8", d: "Detected marker corners", m: 1, v: 1 },
+  { key: "obstacles", label: "Obstacles", c: "#4f8cff", d: "Map obstacles", m: 1, v: 1 },
+  { key: "points", label: "Map corners", c: "#ffd24a", d: "Map corners; ring = uncertainty", m: 0, v: 1 },
+  { key: "detections", label: "Corner detections", c: "#5be0ff", d: "Corners found (dots) and matched (rings)", m: 0, v: 1 },
+  { key: "tof", label: "ToF beam and wall", c: "#ff5a36", d: "ToF beam and wall cells", m: 1, v: 1 },
+  { key: "path", label: "Goal and path", c: "#ff4fd8", d: "Goal and planned path", m: 1, v: 1 },
+  { key: "ff_kept", group: "floorfit", only: "mission", label: "Floor mapping", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor (green) or standing (red), from the floor mapping in use", m: 0, v: 0 },
+  { key: "ff_pose", group: "floorfit", only: "dev", label: "Floor mapping: poses only", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping from camera poses only", m: 0, v: 0 },
+  { key: "ff_pairs", group: "floorfit", only: "dev", label: "Floor mapping: RANSAC on matched pairs", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping: RANSAC on matched corners", m: 0, v: 0 },
+  { key: "ff_sift", group: "floorfit", only: "dev", label: "Floor mapping: SIFT + RANSAC", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping: SIFT + RANSAC on floor texture", m: 0, v: 0 },
+  { key: "ff_direct", group: "floorfit", only: "dev", label: "Floor mapping: direct alignment (ECC)", c: "linear-gradient(90deg,#5adc5a 50%,#ff4646 0)", d: "Floor mapping: direct alignment on the sheet", m: 0, v: 0 },
+  { key: "grid", label: "Floor grid", c: "rgba(255,255,255,.5)", d: "25 cm floor grid", m: 0, v: 1 },
+  { key: "hq", label: "HQ's annotated picture", c: "#8d99a7", d: "HQ's annotated picture (~0.5 s a tick)", m: 0, v: 0 },
 ];
 let prefs = {};
 try { prefs = JSON.parse(localStorage.getItem("hq.layers") || "{}"); } catch { prefs = {}; }
@@ -217,8 +217,8 @@ function setMapView(v) {
   st.mapView = v; localStorage.setItem("hq.mapView", v);
   for (const b of viewSeg.children) b.classList.toggle("on", b.dataset.v === v);
   ctlP.enabled = v === "3d"; ctlO.enabled = v === "top"; resizeMap();
-  mapP.hint.textContent = (v === "top" ? "Drag to pan, scroll to zoom." : "Drag to rotate, right-drag to pan, scroll to zoom.") +
-    " Click the floor to send the robot there; right-click to stop it.";
+  mapP.hint.textContent = (v === "top" ? "drag: pan · scroll: zoom" : "drag: rotate · right-drag: pan · scroll: zoom") +
+    " · click: goal · right-click: stop";
 }
 for (const b of viewSeg.children) b.onclick = () => setMapView(b.dataset.v);
 let regionSize = 3;
@@ -260,6 +260,10 @@ const mats = {
   blanketWrap: new THREE.LineBasicMaterial({ color: 0x2ec4b6, transparent: true, depthTest: false, depthWrite: false }),
   blanketSpike: new THREE.LineBasicMaterial({ color: 0xff3b4e, transparent: true, depthTest: false, depthWrite: false }),
   path: new THREE.LineBasicMaterial({ color: 0xff4fd8, depthTest: false }),
+  // the planned path as a ribbon over everything, with a dark edge so it reads on the red heat map
+  pathTube: new THREE.MeshBasicMaterial({ color: 0xff4fd8, transparent: true, depthTest: false, depthWrite: false }),
+  pathEdge: new THREE.MeshBasicMaterial({ color: 0x0b0e12, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false }),
+  goalPending: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthTest: false }),
   goal: new THREE.MeshBasicMaterial({ color: 0xff4fd8, side: THREE.DoubleSide }),
   robot: new THREE.MeshStandardMaterial({ color: 0x38d39f }),
   clear: new THREE.LineBasicMaterial({ color: 0x38d39f, transparent: true, opacity: 0.6 }),
@@ -399,8 +403,9 @@ function buildDynamic(S) {
     const hit = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff7a59 })); hit.position.set(...b); G.beam.add(hit);
   }
   const d = S.drive;
-  if (d?.goal) { const g = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.06, 32), mats.goal); g.position.set(d.goal[0], d.goal[1], 0.006); G.path.add(g); }
-  if (d?.path?.length > 1) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(d.path.map(([x, y]) => V(x, y, 0.012))), mats.path); l.renderOrder = 11; G.path.add(l); }
+  const gl = goalNow(S), stale = goalPend && !goalPend.clear;      // a new goal is on its way: old path hidden
+  if (gl) addGoalRing(G.path, gl, stale ? mats.goalPending : mats.goal);
+  if (d?.path?.length > 1 && gl && !stale) addPathRibbon(G.path, d.path);
   const rp = shownDecision(S);
   if (rp?.old_path?.length > 1) {
     const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rp.old_path.map(([x, y]) => V(x, y, 0.011))),
@@ -468,6 +473,38 @@ function updateFloorFit() {
   }, undefined, () => { m.visible = false; m.userData.url = null; });
 }
 
+// The goal on screen at once: a click shows its ring (white until HQ takes it) and right-click
+// hides goal and path, while the request goes to HQ separately; HQ's own goal is shown again
+// once it agrees (or after 10 s, if the request was lost).
+let goalPend = null;              // {xy, clear, t}
+function goalNow(S) {
+  const g = S?.drive?.goal;
+  if (goalPend) {
+    const agreed = goalPend.clear ? !g : g && Math.hypot(g[0] - goalPend.xy[0], g[1] - goalPend.xy[1]) < 0.02;
+    if (agreed || Date.now() - goalPend.t > 10000) goalPend = null;
+  }
+  return goalPend ? (goalPend.clear ? null : goalPend.xy) : g;
+}
+function addGoalRing(grp, xy, mat) {
+  for (const [r0, r1, m, o] of [[0.035, 0.075, mats.pathEdge, 29], [0.045, 0.065, mat, 31]]) {
+    const g = new THREE.Mesh(new THREE.RingGeometry(r0, r1, 40), m); g.position.set(xy[0], xy[1], 0.02); g.renderOrder = o; grp.add(g);
+  }
+}
+function addPathRibbon(grp, path) {
+  const pts = path.map(([x, y]) => V(x, y, 0.02));
+  const cp = new THREE.CurvePath(); for (let i = 1; i < pts.length; i++) cp.add(new THREE.LineCurve3(pts[i - 1], pts[i]));
+  const n = Math.max(8, 2 * pts.length);
+  for (const [r, m, o] of [[0.014, mats.pathEdge, 29], [0.008, mats.pathTube, 30]]) {
+    const t = new THREE.Mesh(new THREE.TubeGeometry(cp, n, r, 8, false), m); t.renderOrder = o; grp.add(t);
+  }
+}
+function showGoalNow() {             // redraw goal and path from what is known this instant
+  clear(G.path);
+  const S = st.S, gl = goalNow(S), stale = goalPend && !goalPend.clear;
+  if (gl) addGoalRing(G.path, gl, stale ? mats.goalPending : mats.goal);
+  if (S?.drive?.path?.length > 1 && gl && !stale) addPathRibbon(G.path, S.drive.path);
+  for (const c of st.cams) drawCam(c);
+}
 // map: click = goal, right-click = stop, hover = what is under the cursor
 const ray = new THREE.Raycaster(), floorPlane = new THREE.Plane(V(0, 0, 1), 0);
 function floorAt(e) {
@@ -501,6 +538,9 @@ function floorFacts(x, y) {
   return out;
 }
 function postGoal(body) {
+  goalPend = body.clear ? { clear: true, t: Date.now() } : { xy: [body.x, body.y], t: Date.now() };
+  showGoalNow();                                      // on screen now; HQ takes it at its next tick
+  if (body.clear) fetch("/stop", { method: "POST" }).catch(() => {});   // stop at once, not next tick
   fetch("/goal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
 }
 $("#stop").onclick = () => fetch("/stop", { method: "POST" }).catch(() => {});
@@ -521,7 +561,7 @@ function ensureCams(names) {
     cv.addEventListener("contextmenu", e => { e.preventDefault(); postGoal({ clear: true }); });
     cv.addEventListener("click", e => { const w = camToFloor(n, e); if (w) postGoal({ x: w[0], y: w[1] }); });
     P.legend.innerHTML = legendHTML("cam");
-    P.hint.textContent = "Click the floor to send the robot there; right-click to stop it.";
+    P.hint.textContent = "click: goal · right-click: stop";
   }
   if (changed) placePanels();
 }
@@ -627,8 +667,12 @@ function drawOverlays(g, F, name, S, cs) {
     if (S.tof?.beam) { line(S.tof.beam, "#ff7a59", lw * 2); const p = pr(S.tof.beam[1]); if (p) { g.fillStyle = "#ff7a59"; g.beginPath(); g.arc(p[0], p[1], 4 * F.dpr, 0, 7); g.fill(); } }
   }
   if (pr && layerOn("cam", "path") && S.drive) {
-    if (S.drive.path?.length > 1) line(S.drive.path.map(([x, y]) => [x, y, 0]), "#ff4fd8", lw * 2.2);
-    if (S.drive.goal) { const [gx, gy] = S.drive.goal, ring = []; for (let a = 0; a < 24; a++) ring.push([gx + 0.05 * Math.cos(a / 12 * Math.PI), gy + 0.05 * Math.sin(a / 12 * Math.PI), 0]); line(ring, "#ff4fd8", lw * 2, null, true); }
+    const gl = goalNow(S), stale = goalPend && !goalPend.clear;
+    if (gl && !stale && S.drive.path?.length > 1) {
+      const pp = S.drive.path.map(([x, y]) => [x, y, 0]);
+      line(pp, "rgba(11,14,18,.85)", lw * 5); line(pp, "#ff4fd8", lw * 3);
+    }
+    if (gl) { const [gx, gy] = gl, ring = []; for (let a = 0; a < 24; a++) ring.push([gx + 0.05 * Math.cos(a / 12 * Math.PI), gy + 0.05 * Math.sin(a / 12 * Math.PI), 0]); line(ring, stale ? "#ffffff" : "#ff4fd8", lw * 2.5, null, true); }
   }
   if (pr && layerOn("cam", "robot") && S.robot) {
     const [x, y] = S.robot.pos, [bx, by] = S.robot.centre || S.robot.pos, yaw = S.robot.yaw, [L, W, H] = S.robot_body_m, cy = Math.cos(yaw), sy = Math.sin(yaw);
@@ -646,7 +690,7 @@ function drawOverlays(g, F, name, S, cs) {
 }
 // The floor-mapping layer: the newest fit into this camera, as the chosen method saw it.
 // A small caption names the method and whether the map used it; the numbers are in the
-// Techniques card.
+// Subroutines card: how each part of the pipeline is performing.
 function floorFitOf(name) {
   let e = null; for (const x of H.events) if (x.tech === "floor" && x.f.cams?.[1] === name) e = x;
   return e;
@@ -934,9 +978,8 @@ function reHover() { // the side panel re-renders each scene: put the crosshair 
 }
 function techCard(S) {
   for (const k in CHARTS) delete CHARTS[k]; chartSeq = 0;
-  return `<div class="card"><h3>Techniques <span class="sub">what each added</span></h3>
-    <div class="techs">${TECHS.map((T, i) => `<div class="techp" id="tech-${i}"><div class="techp-h" data-fold="tech:${esc(T.name)}"><b>${esc(T.name)}</b></div>
-      <div class="techp-how">${esc(T.how)}</div>
+  return `<div class="card"><h3>Subroutines <span class="sub">performance</span></h3>
+    <div class="techs">${TECHS.map((T, i) => `<div class="techp" id="tech-${i}"><div class="techp-h" data-fold="tech:${esc(T.name)}" title="${esc(T.how)}"><b>${esc(T.name)}</b></div>
       ${T.now ? `<div class="techp-now">${T.now(S)}</div>` : ""}
       ${(st.mode !== "dev" && T.mission ? T.mission(S) : T.tables ? T.tables(S) : []).join("")}
       ${(T.charts ? T.charts(S) : []).filter(c => c.series.length).map(lineChart).join("")}</div>`).join("")}</div></div>`;
@@ -966,10 +1009,9 @@ function timingCard(S) {
   if (!T) return `<div class="card"><h3>Loop timing</h3><div class="muted small">collecting ticks</div></div>`;
   const maxv = Math.max(...T.stages.map(s => s.p90), 1);
   const top = [...T.stages].sort((a, b) => (b.var_share ?? 0) - (a.var_share ?? 0))[0];
-  return `<div class="card"><h3>Loop timing <span class="sub">median ${fms(T.tick.med)} ms, 90% under ${fms(T.tick.p90)} ms, over ${T.ticks} ticks</span></h3>
-    ${top?.var_share != null ? `<div class="muted small" style="margin-bottom:6px">Most of the tick-to-tick swing: <b>${esc(top.name)}</b> (${pctS(top.var_share)}).</div>` : ""}
-    <div class="lt-tree">${T.stages.map(st_ => timingNode(st_, st_.name, 0, maxv)).join("")}</div>
-    <div class="faint small" style="margin-top:6px">ms. Click a stage to open its methods. Bar: median, lighter to the 90th percentile. "of swing" adds up to 100% over the stages: a stage with a small median can still be what makes ticks slow.</div></div>`;
+  return `<div class="card"><h3>Loop timing <span class="sub">${fms(T.tick.med)} ms median, p90 ${fms(T.tick.p90)} ms, ${T.ticks} ticks</span></h3>
+    ${top?.var_share != null ? `<div class="muted small" style="margin-bottom:6px">Slowest to vary: <b>${esc(top.name)}</b> (${pctS(top.var_share)} of swing)</div>` : ""}
+    <div class="lt-tree">${T.stages.map(st_ => timingNode(st_, st_.name, 0, maxv)).join("")}</div></div>`;
 }
 
 // ---- Why the plan changed (planner.PlanLog) ----
@@ -994,8 +1036,8 @@ function shortWhy(x) {
 function planCard(S) {
   const d = S.drive; if (!d) return "";
   const ds = d.decisions || [], sel = shownDecision(S), now = S.t;
-  const turnTxt = ok(d.turn_m_per_rad) ? `Turning costs ${(d.turn_m_per_rad * 100).toFixed(0)} cm of clear floor per radian beyond the 25° steering absorbs, ${d.moves && d.moves.turn >= 3 && d.moves.forward >= 3 ? `measured from the robot's own bursts (${d.moves.turn} turns, ${d.moves.forward} forward)` : `from the body width until 3 turns and 3 forward bursts are measured`}.` : "";
-  const about = `Every tick the planner chooses afresh on the new map. When its way leaves the old one, the old way (from where the robot is now) is re-costed on the new map and the two are compared: cost = metres ÷ chance of getting through, plus the turn at the start. ${turnTxt}`;
+  const turnTxt = ok(d.turn_m_per_rad) ? `Turning: ${(d.turn_m_per_rad * 100).toFixed(0)} cm/rad (${d.moves && d.moves.turn >= 3 && d.moves.forward >= 3 ? "measured" : "from body width"}).` : "";
+  const about = `cost = metres ÷ chance of getting through, plus the starting turn. ${turnTxt}`;
   const way = (n, w, old) => `<tr><td>${n}</td><td>${old ? `${w.cost_then ?? "–"} → <b>${w.cost_now}</b>` : `<b>${w.cost}</b>`}</td><td>${w.length}</td><td>${w.turn_deg}°</td><td${old && w.blocked_at ? ' class="warnc" title="blocked here"' : ""}>${pct(w.max_p)}</td></tr>`;
   const ev = c => [...(c.tof_cells || []).slice(0, 2).map(t => `<span title="a ${t.d_mm ?? "–"} mm reading ${t.age_s != null ? ago(t.age_s) + " ago" : ""}: ${pct(t.p)} real, ${pct(t.within)} of its ${t.cells}-cell arc within reach (nearest ${Math.round(t.dist_m * 100)} cm), ${t.misses} beams through it since">ToF ${t.d_mm ?? "–"} mm, ${t.age_s != null ? ago(t.age_s) : "–"} ago, ${pct(t.p)} real, ${pct(t.within)} of arc in reach</span>`),
     ...(c.objects || []).map(o => `obstacle (${f(o.xy[0])}, ${f(o.xy[1])}) ${pct(o.p)} real ±${Math.round(o.sigma * 100)} cm`)].join("<br>");
@@ -1004,12 +1046,12 @@ function planCard(S) {
       ${pct(c.p_then)} → <b>${pct(c.p_now)}</b>
       ${ch.length ? ch.map(([k, v]) => `<span class="src-${k}">${srcName[k]} ${pct(v[0])}→${pct(v[1])}</span>`).join(" ") : '<span class="faint">no source changed here</span>'}
       ${ev(c) ? `<div class="ev">${ev(c)}</div>` : ""}</div>`; };
-  return `<div class="card"><h3>Planner decisions <span class="sub" title="${esc(about)}">why the plan changed ⓘ</span></h3>
+  return `<div class="card"><h3>Planner decisions <span class="sub" title="${esc(about)}">ⓘ</span></h3>
     ${sel ? `<div class="dec-head"><b>${new Date(sel.t * 1000).toLocaleTimeString()}</b><span>${ago(now - sel.t)} ago</span><span>robot (${f(sel.robot[0])}, ${f(sel.robot[1])}) ${sel.robot[2]}°</span><span>ToF ${sel.tof_mm ?? "–"} mm</span><span title="unknown space taken as this likely occupied">fog ${pct(sel.prior)}</span></div>
       <div class="dec-why" title="${esc(sel.reason || "")}">${shortWhy(sel)}</div>
       <table class="ways"><tr><th>way</th><th>cost</th><th>m</th><th>turn</th><th>worst</th></tr>${way("old", sel.old, true)}${way("new", sel.new, false)}</table>
       ${sel.culprits?.length ? `<div class="fold-sec"><div class="sub-h" data-fold="plan:where">Where the old way got dearer (${sel.culprits.length})</div><div class="culprits">${sel.culprits.map(culprit).join("")}</div></div>`
-        : `<div class="faint small" style="margin-top:4px">Nothing on the old way got dearer: from where the robot is now, the new way is cheaper.</div>`}`
+        : `<div class="faint small" style="margin-top:4px">Old way unchanged; new way cheaper.</div>`}`
       : `<div class="faint small" style="margin-top:6px">No change of plan yet.</div>`}
     ${ds.length ? `<div class="fold-sec"><div class="sub-h" data-fold="plan:recent">Recent (${ds.length})</div><div class="dec-list">${[...ds].reverse().map(x => `<div${x === sel ? ' class="sel"' : ""}><span class="num faint">${new Date(x.t * 1000).toLocaleTimeString()}</span><span>${esc(x.kind)}</span><span class="r" title="${esc(x.reason || "")}">${shortWhy(x)}</span><span>${x.kind === "re-plan" ? `<button class="mini" data-replan="${x.n}">${x === sel ? "on map" : "show"}</button>` : ""}</span></div>`).join("")}</div></div>` : ""}
   </div>`;
@@ -1023,9 +1065,9 @@ function stuckBanner(d) {
     : /occupied/.test(s) ? "Stopped: the goal looks occupied"
     : /outside/.test(s) ? "Stopped: " + s.replace(/^waiting: /, "")
     : "Stopped: no way to the goal";
-  const why = /no way through/.test(s) ? "Every route is blocked on the map (red: over 50% likely to hit something). It keeps re-planning each tick and moves again as soon as a way opens."
-    : "It keeps checking each tick.";
-  return `<div class="stuck"><b>${esc(what)}</b><div class="why">${esc(why)} Click a new goal, or right-click to cancel.</div></div>`;
+  const why = /no way through/.test(s) ? "Every route is blocked (red: over 50% collision chance). Re-planning each tick."
+    : "Re-checking each tick.";
+  return `<div class="stuck"><b>${esc(what)}</b><div class="why">${esc(why)}</div></div>`;
 }
 // The "cameras may move" assumption (livecal.may_move), switchable here: off, placement
 // evidence adds up and the poses settle; on, each pass replaces the last and a camera that
@@ -1036,8 +1078,7 @@ function camSwitch(lc) {
   if (mayMovePending && (lc.may_move === mayMovePending.v || Date.now() - mayMovePending.t > 5000)) mayMovePending = null;
   const on = mayMovePending ? mayMovePending.v : !!lc.may_move;
   return `<div class="camswitch"><label><input type="checkbox" data-maymove ${on ? "checked" : ""}> Cameras may move</label>
-    <span class="muted">${on ? "each placement pass replaces the last; a camera that disagrees is re-placed"
-                              : "taken as still: placement evidence adds up and the poses settle. Tick this before moving a camera."}</span>
+    <span class="muted">${on ? "re-placing each pass" : "tick before moving a camera"}</span>
     ${lc.move_warning ? `<div class="status-line warn">${esc(lc.move_warning)}</div>` : ""}</div>`;
 }
 document.addEventListener("change", e => {
@@ -1049,10 +1090,10 @@ document.addEventListener("change", e => {
 // ---- What the planner plans around (POST /sources), and a button that makes the 3D map show
 // just that: the sources it uses and what it made of them (collision chance, path) ----
 const SOURCES = [
-  ["corners", "Camera obstacles (corners)", "blue solids: clusters of corners both cameras matched", ["obstacles"]],
-  ["blankets", "Blankets (from the robot)", "solid, fog at even odds, spikes, floor outside the room", ["blankets"]],
-  ["tof", "Time-of-flight readings", "each reading one thing somewhere on its arc", ["tofwall", "beam"]],
-  ["unknown", "Unknown-space guess", "columns nothing has seen, as likely occupied as the seen ones (off with blankets: their fog stands for it)", ["fog", "unseen"]],
+  ["corners", "Camera obstacles", "corner clusters", ["obstacles"]],
+  ["blankets", "Blankets", "solid, fog, spikes, outside the room", ["blankets"]],
+  ["tof", "Time-of-flight", "readings", ["tofwall", "beam"]],
+  ["unknown", "Unknown-space guess", "unseen space as likely occupied", ["fog", "unseen"]],
 ];
 const PLANNER_ALWAYS = ["hazard", "path", "replan", "clear", "free", "cams", "grid"];   // what the planner made of it, and context
 // where the blankets are: the background edge map (about a minute a run) and what was fired
@@ -1064,11 +1105,11 @@ function blanketProgress(S) {
   if (b.job_s != null) {
     const f = Math.min(b.job_s / last, 0.97);
     bar = `<div class="lt-bar"><div class="bar"><div style="width:${(100 * f).toFixed(0)}%"></div></div></div>
-      <div class="muted">Edge map ${have ? b.edge_map + 1 : 1} running: ${b.job_s} s of about ${last} s${b.last_job_s == null ? " (first run: a guess)" : ""}</div>`;
+      <div class="muted">Edge map ${have ? b.edge_map + 1 : 1}: ${b.job_s} s / ~${last} s</div>`;
   } else if (b.loading) bar = `<div class="muted">Edge map done; loading…</div>`;
-  else bar = `<div class="muted">${esc(b.status || "")}${b.frames != null && b.frames < 8 ? ` · ${b.frames}/8 still frames for the next` : ""}</div>`;
-  const now = have ? `<div><b>Edge map ${b.edge_map}</b> (${Math.round(b.map_age_s / 60)} min old): ${b.objects} objects, ${b.solid_l} L solid, ${b.fog_l} L fog, ${b.spikes} spikes</div>`
-    : `<div class="status-line warn">No blankets yet${ps.blankets && !ps.unknown ? ": until they come the planner keeps its unknown-space guess on" : ""}. Wait for the first edge map before sending the robot anywhere.</div>`;
+  else bar = `<div class="muted">${esc(b.status || "")}${b.frames != null && b.frames < 8 ? ` · ${b.frames}/8 frames` : ""}</div>`;
+  const now = have ? `<div><b>Edge map ${b.edge_map}</b> · ${Math.round(b.map_age_s / 60)} min old · ${b.objects} objects · ${b.solid_l} L solid · ${b.fog_l} L fog · ${b.spikes} spikes</div>`
+    : `<div class="status-line warn">Mapping: no blankets yet. Driving starts when they're in.</div>`;
   return `<div class="blanket-prog">${now}${bar}</div>`;
 }
 let srcPending = null;          // {src, t}: what was just clicked, until HQ reports it (or 5 s)
@@ -1076,12 +1117,12 @@ function sourcesCard(S) {
   const ps = S.plan_sources; if (!ps) return "";
   if (srcPending && (SOURCES.every(([k]) => !(k in srcPending.src) || ps[k] === srcPending.src[k]) || Date.now() - srcPending.t > 5000)) srcPending = null;
   const v = k => srcPending && k in srcPending.src ? srcPending.src[k] : !!ps[k];
-  return `<div class="card"><h3>Planner sources <span class="sub">what the plan avoids</span></h3>
+  return `<div class="card"><h3>Planner sources</h3>
     <div class="srcs">${SOURCES.map(([k, lbl, d]) => { const dis = k === "blankets" && !ps.can_blankets;
       return `<label class="src-row${dis ? " dis" : ""}"><input type="checkbox" data-src="${k}" ${v(k) ? "checked" : ""} ${dis ? "disabled" : ""}>
-        <span><b>${esc(lbl)}</b><span class="muted">${esc(dis ? "start HQ with --blankets to use these" : d)}</span></span></label>`; }).join("")}</div>
+        <span><b>${esc(lbl)}</b><span class="muted">${esc(dis ? "needs --blankets" : d)}</span></span></label>`; }).join("")}</div>
     ${blanketProgress(S)}
-    <button class="btn" id="src-sync" title="Turn the 3D map's layers to exactly these sources plus what the planner made of them (collision chance, path, last change of plan, turning circle, space the robot proved empty); everything else off">Show only what the planner uses</button></div>`;
+    <button class="btn" id="src-sync" title="Map layers: these sources and the planner's output only">Show planner's view</button></div>`;
 }
 document.addEventListener("change", e => {
   const b = e.target.closest?.("[data-src]"); if (!b) return;
@@ -1118,7 +1159,6 @@ function sideMission(S) {
       <div class="kpi"><div class="v">${S.tof?.d_mm ?? "–"}<small>mm</small></div><div class="l">ToF ahead</div></div>
     </div>
     ${stuckBanner(d) || `<div class="status-line ${cls}">${esc(status)}${d?.plan ? `<br><span class="muted">${esc(d.plan)}</span>` : ""}</div>`}
-    <div class="muted" style="margin-top:8px;font-size:12px">Click the floor in the map or a camera picture to send the robot there; right-click or <b>STOP</b> to stop.</div>
     ${camSwitch(lc)}
   </div>
   ${sourcesCard(S)}
@@ -1202,8 +1242,8 @@ function sideDev(S) {
 }
 let consoleHTML = "";
 // Folding: any element with data-fold folds its parent. Remembered per key; these start folded.
-const FOLD_DEFAULT = new Set(["mission:Accuracy", "mission:Map", "mission:Techniques", "mission:Loop timing", "mission:System",
-  "dev:Techniques", "dev:Map changes this tick", "dev:Camera streams", "dev:Raw data", "plan:recent"]);
+const FOLD_DEFAULT = new Set(["mission:Accuracy", "mission:Map", "mission:Subroutines", "mission:Loop timing", "mission:System",
+  "dev:Subroutines", "dev:Map changes this tick", "dev:Camera streams", "dev:Raw data", "plan:recent"]);
 const folds = JSON.parse(localStorage.getItem("hq.fold") || "{}");
 const isFolded = k => k in folds ? folds[k] : FOLD_DEFAULT.has(k) || k.startsWith("tech:") || k.startsWith("lt:");
 function applyFolds(root) { root.querySelectorAll("[data-fold]").forEach(h => h.parentElement.classList.toggle("folded", isFolded(h.dataset.fold))); }
