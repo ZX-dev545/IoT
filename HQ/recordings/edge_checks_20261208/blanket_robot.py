@@ -148,7 +148,13 @@ def blankets(O2, yaw):
         if not pts: continue
         P = np.unique(np.concatenate(pts).round(4), axis=0)
         if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
-        if not one_side(P, O3): continue
+        # points over the robot itself (within its half-diagonal, at any height) are not in front of it,
+        # so they cannot shape a blanket fired from it (e.g. a stray 1 cm piece of box 2's group, 22 cm
+        # up and 5 cm from the robot at one stop, made the group surround the robot and vanish)
+        P = P[np.linalg.norm(P[:, :2] - O3[:2], axis=1) > np.hypot(*BODY[:2]) / 2]
+        if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
+        if not one_side(P, O3):
+            print(f"  object {o}: still surrounds the robot at ({O3[0]:+.2f}, {O3[1]:+.2f}); skipped"); continue
         key = (int(o), P.tobytes())
         if key not in CAM_H: CAM_H[key] = hidden(P, CAMS[0].centre) ^ hidden(P, CAMS[1].centre) ^ above
         HC = CAM_H[key]
