@@ -41,12 +41,16 @@ class Ack:
 
 
 class RobotLink:
-    def __init__(self, host, port=5006, timeout=0.25):
-        try:                                   # resolve once: "robot.local" (mDNS) can take ~1 s
-            ip = socket.gethostbyname(host)
-        except socket.gaierror:
-            raise SystemExit(f"Can't find '{host}' on the network. Is the robot on and on the same Wi-Fi?")
-        self.addr = (ip, port)
+    def __init__(self, host, port=5006, timeout=0.25, wait=False):
+        """wait: if the robot isn't on the network yet, carry on without it and keep looking
+        (watch() resolves it once it appears): HQ can map with the robot switched off, its
+        marker in view, and drive as soon as it is switched on."""
+        self.host, self.port = host, port
+        self.addr = None
+        if not self.resolve():
+            if not wait:
+                raise SystemExit(f"Can't find '{host}' on the network. Is the robot on and on the same Wi-Fi?")
+            print(f"robot: '{host}' not on the network yet; mapping without it, and connecting when it appears")
         self.timeout = timeout
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(timeout)
@@ -58,18 +62,33 @@ class RobotLink:
         # watch (watch()) run on other threads, and each must get its own reply.
         self.lock = threading.Lock()
 
+    def resolve(self):
+        """Look the robot up (\"robot.local\" by mDNS can take ~1 s). True if found; a new
+        address (it rebooted and got another) is taken."""
+        try:
+            ip = socket.gethostbyname(self.host)
+        except (socket.gaierror, OSError):
+            return False
+        if self.addr is None or self.addr[0] != ip:
+            if self.addr is not None or getattr(self, "seq", None) is not None:
+                print(f"robot: found '{self.host}' at {ip}")
+            self.addr = (ip, self.port)
+        return True
+
     @staticmethod
-    def from_config(cfg):
+    def from_config(cfg, wait=False):
         r = cfg["robot"]
         if not r.get("host"):
             raise SystemExit("Set robot.host in config.json to the robot's IP (printed on its serial port).")
-        return RobotLink(r["host"], r.get("cmd_port", 5006))
+        return RobotLink(r["host"], r.get("cmd_port", 5006), wait=wait)
 
     def _send(self, text, wait=True):
         with self.lock:
             return self._send_locked(text, wait)
 
     def _send_locked(self, text, wait=True):
+        if self.addr is None:                  # not found yet (watch() keeps looking)
+            return None
         self.seq += 1
         self.sent += 1
         seq = self.seq
@@ -112,9 +131,17 @@ class RobotLink:
         so a robot that has gone quiet (flat battery, out of Wi-Fi) shows as such at once,
         not at the next drive command. Daemon thread; returns it."""
         def run():
+            looked = 0.0
             while True:
                 time.sleep(every_s / 2)
-                if self.last_t is None or time.time() - self.last_t > every_s:
+                quiet = self.last_t is None or time.time() - self.last_t > every_s
+                # not found yet, or silent a while (switched off, rebooted onto a new
+                # address): look it up again, every few seconds
+                long_quiet = self.last_t is None or time.time() - self.last_t > 10
+                if (self.addr is None or (quiet and long_quiet)) and time.time() - looked > 5:
+                    looked = time.time()
+                    self.resolve()
+                if quiet:
                     try:
                         self.ping()
                     except OSError:
@@ -126,7 +153,7 @@ class RobotLink:
     def status(self):
         """For the dashboard: the last reply and how long ago."""
         a = self.last
-        return dict(host=self.addr[0], age_s=None if self.last_t is None else round(time.time() - self.last_t, 1),
+        return dict(host=self.addr[0] if self.addr else f"{self.host} (not found yet)", age_s=None if self.last_t is None else round(time.time() - self.last_t, 1),
                     rtt_ms=None if a is None else round(a.rtt_ms), sent=self.sent, lost=self.lost,
                     uptime_s=None if a is None else round(a.uptime_ms / 1000),
                     tof_mm=None if a is None or not a.tof else a.tof_mm,
@@ -136,6 +163,8 @@ class RobotLink:
     def diag(self, timeout=2.0):
         """Ask the robot to retry its ToF sensor and scan the I2C bus.
         Returns (tof_running, [addresses]) or None if there was no reply."""
+        if self.addr is None:
+            return None
         self.seq += 1
         self.sock.sendto(f"I {self.seq}".encode(), self.addr)
         end = time.time() + timeout

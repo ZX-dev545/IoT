@@ -692,7 +692,7 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
     if cfg["robot"].get("host") and not hull and not replay:
         from .autodrive import AutoDrive
         from .robotlink import RobotLink
-        auto = AutoDrive(RobotLink.from_config(cfg), clearance_mm=tcfg.get("drive_clearance_mm", 300),
+        auto = AutoDrive(RobotLink.from_config(cfg, wait=True), clearance_mm=tcfg.get("drive_clearance_mm", 300),
                          track_m=cfg["robot"]["body_mm"][1] / 1000, body=body_geometry(cfg))
         auto.link.watch()            # ping when idle, so the dashboard sees a robot go quiet
         # the dashboard's STOP: straight to the robot from the request's thread, not at the
@@ -1102,8 +1102,16 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 near = None
                 if plan is not None and robot is not None:
                     near = Pp_all if len(Pp_all["P"]) else None
-                with span("choose and send a burst"):
-                    auto.step(robot, min(stamps), plan, sp["cell"], tof_mm=tof_ahead, near=near)
+                # mapping phase: with blankets as a source, nothing drives until the first edge
+                # map's blankets are in (a goal clicked meanwhile is kept, and driven to then)
+                mapping = blanket_map is not None and plan_src["blankets"] and blanket_map.ns is None
+                if mapping:
+                    auto.status = ("mapping: waiting for the first blankets; the goal is kept and the robot "
+                                   "sets off once they are in" if auto.goal is not None else
+                                   "mapping: waiting for the first blankets before driving")
+                else:
+                    with span("choose and send a burst"):
+                        auto.step(robot, min(stamps), plan, sp["cell"], tof_mm=tof_ahead, near=near)
                 lap("drive")
             space = dict(lo=sp["lo"], cell=sp["cell"], nx=sp["nx"], ny=sp["ny"],
                          h=np.round(sp["unknown_h"], 3).ravel().tolist(),
