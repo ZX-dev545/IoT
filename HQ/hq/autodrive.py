@@ -225,7 +225,7 @@ class AutoDrive:
             hit |= (u <= f) & (u >= -bk) & (v <= l) & (v >= -r)
         return hit
 
-    def step(self, robot, frame_t, plan, tol_m, tof_mm=None, near=None, sweep_m=0.18):
+    def step(self, robot, frame_t, plan, tol_m, tof_mm=None, near=None, sweep_m=0.18, tof_fresh=True):
         """One loop tick. robot: dict(pos, yaw) or None; frame_t: time the robot pose's
         pictures were taken; plan: planner.plan() result or None; tol_m: how close counts
         as arrived (one map cell)."""
@@ -277,6 +277,15 @@ class AutoDrive:
             s = self.speed * np.sign(err)                # + = turn left (anticlockwise)
             ms = self.turn_ms(err)                        # as long as this robot needs for err
             ack, dur, what = self.link.drive(-s, s, ms=ms), ms / 1000, "turning"
+        elif not tof_fresh:
+            # no reading in the last half second (the link dropped, the sensor stalled): never
+            # drive forward blind. 9 Dec: the last reading was 287 mm (under the clearance), the
+            # robot stopped answering for a moment, and with no fresh reading the check was
+            # skipped and it drove into the coffee jar
+            self.link.stop()
+            self.busy_until = time.time()
+            self.status = "waiting: no fresh time-of-flight reading, so not driving forward"
+            return
         elif tof_mm is not None and tof_mm < self.clearance_mm:
             # the sensor outranks the map: stop; the reading is in the map as an obstacle
             # (app.py), so the next plan goes round it, starting with a turn

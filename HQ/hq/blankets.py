@@ -147,7 +147,7 @@ class BlanketMap:
                 self.ns, self.map_t, self.cache = g, t, None
                 self.sure_h = self.drive_over + 2 * sd
                 self.version += 1
-            self.status = f"edge map {self.version}: {len(g['P3'])} edges, {len(set(g['OBJ']))} objects"
+            self.status = f"edge map {self.version}: {len(g['P3'])} edges, {len(set(g['OBJ']))} objects ({g.get('N_CUT_ROBOT', 0)} cut by the robot's body)"
         except Exception as e:                  # keep the last good map
             self.status = f"edge map load failed: {e!r}"
         finally:

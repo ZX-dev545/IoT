@@ -865,6 +865,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
         # --- time-of-flight: pair readings taken around these frames with this pose ---
         tof = None
         tof_ahead = None               # mm, the latest valid reading if under half a second old
+        tof_fresh = tof_rx is None     # any reading (in range or not) under half a second old
         if tof_rx is not None:
             t_recv, last = tof_rx.latest()
             tof = dict(age_s=round(time.time() - t_recv, 2) if last else None,
@@ -872,6 +873,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                        cones=len(free.cones), count=tof_rx.count)
             if last and last.get("st") == 0 and time.time() - t_recv < 0.5:
                 tof_ahead = int(last["d"])
+            tof_fresh = bool(last) and time.time() - t_recv < 0.5
             near = tof_rx.near(float(np.mean(stamps)), tcfg.get("pair_window_s", 0.1))
             # A reading belongs with this pose only if the robot stood still from the moment
             # the pictures may have been taken to the reading: one taken mid-turn put a
@@ -1111,7 +1113,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                                    "mapping: waiting for the first blankets before driving")
                 else:
                     with span("choose and send a burst"):
-                        auto.step(robot, min(stamps), plan, sp["cell"], tof_mm=tof_ahead, near=near)
+                        auto.step(robot, min(stamps), plan, sp["cell"], tof_mm=tof_ahead, near=near, tof_fresh=tof_fresh)
                 lap("drive")
             space = dict(lo=sp["lo"], cell=sp["cell"], nx=sp["nx"], ny=sp["ny"],
                          h=np.round(sp["unknown_h"], 3).ravel().tolist(),

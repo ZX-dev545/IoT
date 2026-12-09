@@ -46,6 +46,67 @@ RB = rows[min(J["tick"], len(rows) - 1)].get("robot") or dict(centre=[0.0, 0.0],
 ROBOT = np.array(RB.get("centre", RB.get("pos", [0, 0]))[:2]); YAW = RB["yaw"]
 YAW_NOW = YAW
 
+# --- the robot's own body is not an obstacle: cut it out of the edge map ---
+# The edge map is made from pictures with the robot in them. Parked by the coffee jar (9 Dec), its
+# outline joined the jar's into one object; fired from the robot, its own outline was cut away as
+# "over the robot" and the jar went with it, and the robot drove into the jar. So every edge is cut
+# where it passes through the robot's box at the pose the cameras saw it in when the pictures were
+# taken, grown by 2 sd of the edges' own height spread (their position is that unsure), and up to
+# the body's top plus the same. A chain the robot alone held together comes apart: what is left of
+# it is regrouped by which pieces still touch (ends within the same reach).
+def trim_robot(E, RB):
+    if not RB or "yaw" not in RB:
+        return E, 0
+    O = np.array(RB.get("centre", RB.get("pos"))[:2], float); yaw = float(RB["yaw"])
+    body = np.array(json.load(open(HQ + "/config.json"))["robot"]["body_mm"]) / 1000
+    m = 2 * float(np.median([np.median(e["zsd"]) for e in E])) if E else 0.03
+    c, s_ = np.cos(yaw), np.sin(yaw)
+    def inside(X):
+        d = X[:, :2] - O
+        return (np.abs(d @ [c, s_]) <= body[0] / 2 + m) & (np.abs(d @ [-s_, c]) <= body[1] / 2 + m) & (X[:, 2] <= body[2] + m)
+    out, cut = [], 0
+    for e in E:
+        P = dense(np.array(e["p"], float), 0.005); k = inside(P)
+        if not k.any():
+            out.append(e); continue
+        cut += 1
+        runs, cur = [], []
+        for q, kin in zip(P, k):                  # the parts outside the box, in order
+            if kin:
+                if len(cur) >= 2: runs.append(np.array(cur))
+                cur = []
+            else:
+                cur.append(q)
+        if len(cur) >= 2: runs.append(np.array(cur))
+        for R in runs:
+            if np.linalg.norm(R[-1] - R[0]) >= 0.02:
+                idx = np.unique(np.r_[np.linspace(0, len(R) - 1, min(len(R), 12)).round().astype(int)])
+                out.append(dict(e, p=R[idx].round(4).tolist(), cut_by_robot=True))
+    # regroup each chain the cut touched: pieces whose ends come within reach stay together
+    reach = max(m, 0.02)
+    by = {}
+    for i, e in enumerate(out): by.setdefault(e["chain"], []).append(i)
+    nxt = max([e["chain"] for e in out], default=0) + 1
+    for cid, ids in by.items():
+        if not any(out[i].get("cut_by_robot") for i in ids) or len(ids) < 2: continue
+        par = {i: i for i in ids}
+        def r_(i):
+            while par[i] != i: i = par[i]
+            return i
+        ends = {i: np.array(out[i]["p"], float)[[0, -1]] for i in ids}
+        for a in ids:
+            for b in ids:
+                if a < b and np.min(np.linalg.norm(ends[a][:, None] - ends[b][None], axis=2)) <= reach:
+                    par[r_(a)] = r_(b)
+        roots = sorted({r_(i) for i in ids})
+        for j, rt in enumerate(roots[1:]):
+            for i in ids:
+                if r_(i) == rt: out[i] = dict(out[i], chain=nxt)
+            nxt += 1
+    return out, cut
+E, N_CUT_ROBOT = trim_robot(E, RB)
+P3 = [np.array(e["p"]) for e in E]
+
 # --- objects: chains, nested outlines merged (as in blanket.py) ---
 ch = np.array([e["chain"] for e in E])
 uv1 = {c: CAMS[0].project(np.concatenate([dense(P3[i], STEP) for i in np.nonzero(ch == c)[0]]))[0] for c in sorted(set(ch))}
