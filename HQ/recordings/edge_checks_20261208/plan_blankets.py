@@ -1,7 +1,7 @@
 """Plan a path for the robot on the blankets, re-firing them as it goes.
 
 Each step: fire blankets from where the robot is (blanket_robot.py), turn them into a floor grid
-(2 cm cells), A* to the goal, drive STEP_M along the path, repeat.
+(1 cm cells), A* to the goal, drive STEP_M along the path, repeat.
 - Height band that matters: 2 cm (the floor band used throughout) to the robot's top + 2 cm.
 - solid in that band, and raised spike segments in it: blocked;
 - fog in that band: passable at double cost (cost = length / chance the cell is clear, with even
@@ -15,7 +15,7 @@ Usage (from HQ/): python recordings/edge_checks_20261208/plan_blankets.py [goal_
 import os, sys, heapq, time
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "blanket_robot.py")).read().split("# robot positions:")[0]
 exec(compile(src, "blanket_robot.py", "exec"))
-CELL, STEP_M = 0.02, 0.30
+CELL, STEP_M = float(os.environ.get("CELL", 0.01)), 0.30
 LO, HI = np.array([-1.6, -1.1]), np.array([0.6, 0.8])
 NX, NY = (np.ceil((HI - LO) / CELL)).astype(int)
 R_ROBOT = float(os.environ.get("R_ROBOT", BODY[1] / 2))   # half-width: safe driving straight, turns not checked

@@ -31,6 +31,6 @@ def panel(step, title):
     cv2.putText(img, title, (6, 592), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
     return img
 S = R["steps"]
-a = panel(S[0], f"step 1: red = blocked (solid/spike + robot half-width), yellow = fog (double cost), cyan = plan")
+a = panel(S[0], f"step 1: red = blocked (solid/spike + robot half-width, 1 cm grid), yellow = fog (double cost), cyan = plan")
 b = panel(S[-1], f"step {len(S)}: blankets re-fired from here; white = route driven so far, green star = goal")
 cv2.imwrite(D + "plan_blankets_300.jpg", np.hstack([a, b]))

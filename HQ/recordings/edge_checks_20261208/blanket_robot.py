@@ -6,7 +6,8 @@ where it meets an object it is, locally, a sheet square-on to the robot's line o
 across that line catches the sheet and the sheet wraps round it. An edge whose free end points along
 the line of sight (towards or away from the robot) meets the sheet end-on and pokes straight through:
 a spike (a cable, a rail). So, walking in from each free end of an edge, segments within ANGLE of the
-robot's line of sight are spikes; everything else wraps. ANGLE = 45 degrees: each piece is classed by
+robot's line of sight are spikes; everything else wraps. Spikes stick: once a segment has poked
+through from a place the robot has been, it stays a spike from then on (no volume there). ANGLE = 45 degrees: each piece is classed by
 whichever it is closer to, along the line of sight or across it. (30 degrees, the corner tolerance, was
 tried first: the cable by box 2 curves near the robot, where sight lines swing fast, and its last 15 cm
 sat at 39 degrees, so it counted as "across" and held the cable's other side in place.)
@@ -30,6 +31,8 @@ from scipy.spatial import Delaunay
 from scipy.spatial import cKDTree
 
 ANGLE = float(os.environ.get("ANGLE", 45))
+STICKY = os.environ.get("STICKY", "1") == "1"   # once a spike, always a spike
+SPIKES_SEEN = set()                                 # (edge, segment) found to be spikes so far
 TRAIL = os.environ.get("TRAIL", "fog")   # the stream behind each object counts as fog ("solid": old rule, it blocked most paths)
 TOUCH = 4.5          # px in cam1: an edge end within one blur reach of another edge is joined, not free
 STEP, FAR = 0.01, 10.0
@@ -106,6 +109,13 @@ def classify(O3):
             for k in order:
                 if not along[k]: break
                 seg[k] = "spike"
+        if STICKY:
+            # once a spike, always a spike: from some place the robot has been, this segment met the
+            # blanket end-on and poked through, which shows there is no volume there; moving does not
+            # bring that volume back
+            for k in range(len(seg)):
+                if seg[k] == "spike": SPIKES_SEEN.add((i, k))
+                elif (i, k) in SPIKES_SEEN: seg[k] = "spike"
         lab.append(["robot" if r else s for s, r in zip(seg, rob)])
     # a whole object with at least half its edge points inside the robot's box is the robot (its own
     # outline pokes a little past the box margin, and must not count as something beside it)
