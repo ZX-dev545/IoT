@@ -170,7 +170,7 @@ class BlanketMap:
         for cam in g["CAMS"]:
             uv, z = cam.project(X)
             ok &= (z > 0) & (uv[:, 0] >= 0) & (uv[:, 0] < 800) & (uv[:, 1] >= 0) & (uv[:, 1] < 600)
-        fl = np.concatenate([g["dense"](P, 0.02) for P in g["P3"]])
+        fl = np.concatenate([g["dense"](P, 0.02) for P in g["P3"]] or [np.zeros((0, 3))])
         fl = fl[fl[:, 2] <= 0.02][:, :2]
         if len(fl) >= 3:
             hull = cv2.convexHull(fl.astype(np.float32))
@@ -205,7 +205,11 @@ class BlanketMap:
             # shift, the planner tried every shift with the robot's footprint drawn round it: 85 000
             # drawings, 30 s a tick (live, 9 Dec); 0.8 s without.
             for key, p in (("s", P_SOLID), ("f", P_FOG)):
-                xy, h = self._footprint(g, o[key + "v"], o[key + "f"])
+                try:
+                    xy, h = self._footprint(g, o[key + "v"], o[key + "f"])
+                except Exception as e:          # one bad mesh must not drop every blanket this tick
+                    print(f"blankets: object {o['o']} {key}: {e!r}; skipped")
+                    continue
                 if len(xy):
                     out.append(dict(xy=xy, h=h, p=p, sigma=0.0, kind="solid" if key == "s" else "fog", o=o["o"]))
             solid_l += o["solid"]; fog_l += o["fog"]
@@ -234,7 +238,9 @@ class BlanketMap:
         M = m3d.Manifold(m3d.Mesh(vert_properties=np.array(v, np.float32), tri_verts=np.array(f, np.uint32))) ^ slab
         if M.is_empty():
             return np.zeros((0, 2)), 0.0
-        polys = [np.array(p) for p in M.project().to_polygons()]
+        polys = [np.array(p) for p in M.project().to_polygons() if len(p) >= 3]
+        if not polys:                           # too thin in the band to have an outline
+            return np.zeros((0, 2)), 0.0
         allp = np.concatenate(polys)
         lo = np.floor(allp.min(0) / STEP) * STEP - STEP
         n = np.ceil((allp.max(0) - lo) / STEP).astype(int) + 2
