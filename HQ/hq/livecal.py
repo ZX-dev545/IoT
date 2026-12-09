@@ -25,6 +25,7 @@ adjustment's Jacobian gives each camera's position and angle uncertainty (sigma)
 the map uses to blur itself. The first placement is rough (cm and degrees); after ~10
 well-spread keyframes it matches the old offline calibration.
 """
+import copy
 import threading
 import time
 
@@ -522,6 +523,40 @@ class LiveCal:
         if getattr(self, "fixed", False) or res is None or gen != self.scene_gen:
             return False
         with self.lock:
+            # The fit runs on its own thread, and the main loop reads the same camera objects
+            # without waiting (robot position, the map, the dashboard). It used to try each
+            # candidate placement on them directly, so every tick that landed mid-fit saw a pose
+            # that was being tried and then thrown away: 9 Dec, cam2 jumped 2.8 m and 180 deg
+            # (the sheet's two orientations, both rejected) and back, every few seconds, taking
+            # the robot's position with it. Now the fit works on a private copy, and only the
+            # result is handed over, all at once.
+            w = self._work_copy()
+            w._scene_update_locked(res)
+            self._take(w)
+        return True
+
+    def _work_copy(self):
+        """A private copy of the whole calibration state to fit on. Shares what the fit never
+        changes: the lock, the log, and each camera's undistortion maps."""
+        memo = {id(self.lock): self.lock, id(self.log): self.log}
+        src = getattr(self, "scene_src", None)       # HQ's scene-evidence worker (threads, frames)
+        if src is not None:
+            memo[id(src)] = src
+        for c in self.cams:
+            memo[id(c._maps)] = c._maps
+        return copy.deepcopy(self, memo)
+
+    def _take(self, w):
+        """Adopt a finished fit: poses go into the existing camera objects (the rest of HQ holds
+        them), everything else is taken over as it stands."""
+        for c, cw in zip(self.cams, w.cams):
+            c.R, c.t = cw.R.copy(), cw.t.copy()
+        d = dict(w.__dict__)
+        d.pop("cams"); d.pop("lock"); d.pop("log")
+        self.__dict__.update(d)
+
+    def _scene_update_locked(self, res):
+        if True:
             if not self.may_move and self.scene is not None:
                 self.scene = self._merge_scene(self.scene, res)
             else:
@@ -540,7 +575,6 @@ class LiveCal:
                 # between the cameras, 1.5-7 s).
                 if self.may_move or self.version != before[4] or self._poses_moved(before):
                     self.version += 1
-        return True
 
     def _poses_moved(self, before, deg=0.05, m=0.005):
         Rs, Cs, reg, flips, _ = before

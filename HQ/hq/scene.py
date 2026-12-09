@@ -139,6 +139,7 @@ class SceneEvidence:
         self.buf = [[] for _ in cams]
         self.last_add = 0.0
         self.prev_sheet = [None] * len(cams)
+        self.full_sheet_t = [0.0] * len(cams)        # last full sheet search per camera
         self.result = None
         self.version = 0
         self.busy = False
@@ -199,6 +200,17 @@ class SceneEvidence:
                 continue
             out["med_segs"][k] = cf.segments(g)              # for display: steadier than one frame's
             r = self.sheet.fit(g, prev=self.prev_sheet[k])
+            # Each pass starts from the last fit and keeps it if the picture still scores 90% of
+            # what it did. A wrong fit locks itself in that way: 9 Dec, cam1 took a skewed fit of
+            # 11 of the 18 squares (score 0.39) while the sheet was hard to see, kept it all run,
+            # and cam2 could never be placed through it (a clean fit later scored 0.91). So once
+            # a minute per camera (1.5-3 s on this thread) the whole search runs again as well,
+            # and the better-scoring fit is kept.
+            if self.prev_sheet[k] is not None and time.time() - self.full_sheet_t[k] >= 60:
+                self.full_sheet_t[k] = time.time()
+                f = self.sheet.fit(g)
+                if f is not None and (r is None or f["ncc"] > r["ncc"]):
+                    r = f
             self.prev_sheet[k] = r
             out["sheet"][k] = r
             if snap["reg"][k]:
