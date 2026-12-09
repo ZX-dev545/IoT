@@ -693,7 +693,8 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
         from .autodrive import AutoDrive
         from .robotlink import RobotLink
         auto = AutoDrive(RobotLink.from_config(cfg, wait=True), clearance_mm=tcfg.get("drive_clearance_mm", 300),
-                         track_m=cfg["robot"]["body_mm"][1] / 1000, body=body_geometry(cfg))
+                         track_m=cfg["robot"]["body_mm"][1] / 1000, body=body_geometry(cfg),
+                         tof_half_deg=tcfg.get("sensor_half_angle_deg", 12.5))
         auto.link.watch()            # ping when idle, so the dashboard sees a robot go quiet
         # the dashboard's STOP: straight to the robot from the request's thread, not at the
         # loop's next tick (which can be seconds away); the loop then clears the goal

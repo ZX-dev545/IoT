@@ -22,8 +22,9 @@ import numpy as np
 
 class AutoDrive:
     def __init__(self, link, speed=0.45, burst_s=0.3, turn_s=0.15, turn_deg=8.0, lookahead_m=0.12,
-                 lost_s=3.0, clearance_mm=300, track_m=0.17, body=None):
+                 lost_s=3.0, clearance_mm=300, track_m=0.17, body=None, tof_half_deg=12.5):
         self.link = link
+        self.tof_half = np.radians(tof_half_deg)
         # Never drive forward while the time-of-flight sensor sees something closer than this
         # (sensor to obstacle; the sensor is at the body's front, on its centreline, and one burst
         # travels up to ~10 cm). The firmware's own stop (TOF_STOP_MM, 150) is the last resort;
@@ -257,6 +258,18 @@ class AutoDrive:
         k = int(np.argmax(far)) if far.any() else len(path) - 1
         target = path[k]
         err = (np.arctan2(*(target - pos)[::-1]) - yaw + np.pi) % (2 * np.pi) - np.pi
+        escape = None
+        if tof_fresh and tof_mm is not None and tof_mm < self.clearance_mm and abs(err) <= self.turn:
+            # Blocked ahead, and the path still starts straight ahead: the planner lets the body
+            # come closer than the ToF clearance before it bends away. Neither moved (9 Dec: 13
+            # minutes facing a reading at 22 cm, the path going 13 cm on, then right). So turn
+            # now towards where the path goes once it bends more than the sensor's full width
+            # (25 deg) off this heading: the sensor then looks clear of what it sees now.
+            ahead = np.asarray(plan["path"], float)[k:]
+            off = (np.arctan2(ahead[:, 1] - pos[1], ahead[:, 0] - pos[0]) - yaw + np.pi) % (2 * np.pi) - np.pi
+            j = np.flatnonzero(np.abs(off) > 2 * self.tof_half)
+            if len(j):
+                err, escape = float(off[j[0]]), ahead[j[0]]
         if abs(err) > self.turn:
             # Turning on the spot sweeps the body round the turning point: with anything
             # likely inside the slice this turn sweeps, back off first (7 Dec 2026: turning
@@ -277,6 +290,8 @@ class AutoDrive:
             s = self.speed * np.sign(err)                # + = turn left (anticlockwise)
             ms = self.turn_ms(err)                        # as long as this robot needs for err
             ack, dur, what = self.link.drive(-s, s, ms=ms), ms / 1000, "turning"
+            if escape is not None:
+                what = f"turning away from what the time-of-flight sees at {tof_mm} mm"
         elif not tof_fresh:
             # no reading in the last half second (the link dropped, the sensor stalled): never
             # drive forward blind. 9 Dec: the last reading was 287 mm (under the clearance), the
@@ -292,7 +307,7 @@ class AutoDrive:
             self.link.stop()
             self.busy_until = time.time()
             self.status = (f"blocked: time-of-flight sees something {tof_mm} mm ahead "
-                           f"(under {self.clearance_mm} mm); re-planning round it")
+                           f"(under {self.clearance_mm} mm) and the path runs straight at it; waiting for a re-plan")
             return
         else:
             # steer: up to half speed difference at the turn-on-the-spot threshold
@@ -304,8 +319,8 @@ class AutoDrive:
         self.bursts = [b for b in self.bursts if b[1] > now - 10] + [(now, self.busy_until)]
         self.n_bursts += 1
         if ack is not None and not ack.refused:
-            self._pending = ("turn" if what == "turning" else "forward", marker, yaw, self.busy_until,
-                             *((ms,) if what == "turning" else ()))
+            self._pending = ("turn" if what.startswith("turning") else "forward", marker, yaw, self.busy_until,
+                             *((ms,) if what.startswith("turning") else ()))
         if ack is None:
             self.status = "robot not answering"
         elif ack.refused:
