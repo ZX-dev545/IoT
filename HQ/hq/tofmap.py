@@ -40,6 +40,13 @@ height the beam was at when it hit. Sparse (a dict of cells), so the mapped regi
 grow or move freely.
 
 Every change is noted by the method that made it (take_changes), for the map views.
+
+Readings and bodies are placed where the cameras put the robot at the time, and that can be
+wrong: a camera placed roughly at first can put the robot on the far side of the room (9 Dec
+2026: cam2 did, a reading made a wall there, and it stayed after the robot was put right).
+So each one keeps what placed it (the marker's corners in each picture, `src`), and when the
+cameras are re-placed, `replace` works out every robot pose again from those corners with the
+new cameras and, if any moved, rebuilds the map from the readings in their new places.
 """
 import time
 
@@ -63,6 +70,10 @@ class ToFMap:
         self.reset()
 
     def reset(self):
+        self.log = []            # every counted reading / body, with what placed it (replace)
+        self._clear()
+
+    def _clear(self):
         self.cells = {}          # (i, j) -> [hits, misses, z_sum, sigma_max, t_last_hit, d_mm_last_hit]
         self._last_obs = None    # (x, y, heading, d) of the last reading counted
         self._last_body = None
@@ -105,11 +116,12 @@ class ToFMap:
         return any(r.get("motion") == motion and np.hypot(x - r["origin"][0], y - r["origin"][1]) < self.still_r
                    and abs(d - r["d_mm"] / 1000) <= band for r in reversed(self.readings))
 
-    def observe(self, origin, direction, d, sigma=0.0, motion=None):
+    def observe(self, origin, direction, d, sigma=0.0, motion=None, src=None, pose=None):
         """One reading: sensor origin (world, m), unit beam direction, range d (m), robot
         position noise sigma (m), motion: drive bursts sent so far (AutoDrive.n_bursts; None
-        without a drive: then repeats are judged by pose alone). Returns False if it repeats
-        a reading already counted from this pose."""
+        without a drive: then repeats are judged by pose alone). src: what placed the robot
+        (marker corners per camera) and pose its (xy, yaw) then, so `replace` can move it.
+        Returns False if it repeats a reading already counted from this pose."""
         o = np.asarray(origin, float)
         u = np.asarray(direction, float)
         heading = float(np.arctan2(u[1], u[0]))
@@ -121,6 +133,7 @@ class ToFMap:
             return False
         self._last_obs = (o[0], o[1], heading, d)
         self.n_obs += 1
+        self.log.append(("obs", dict(d=d, sigma=sigma, motion=motion), src, pose))
         now = time.time()
         r_hit = d * np.cos(pitch)                                   # horizontal range
         band = max(RANGE_REL_SD * d + sigma, self.cell / np.sqrt(2))
@@ -160,7 +173,7 @@ class ToFMap:
         self.counts["tof_free"] = self.counts.get("tof_free", 0) + n_free
         return True
 
-    def body(self, xy, yaw, size_m, sigma=0.0, motion=None):
+    def body(self, xy, yaw, size_m, sigma=0.0, motion=None, src=None):
         """The robot's body at this pose (length, width): its cells hold nothing else.
         Counted once per distinct pose, like a reading (motion: as for observe)."""
         L, W = size_m[:2]
@@ -171,6 +184,8 @@ class ToFMap:
             return False
         self._body_motion = (motion, float(xy[0]), float(xy[1]))
         self._last_body = (xy[0], xy[1], yaw)
+        self.log.append(("body", dict(size_m=list(size_m), sigma=sigma, motion=motion), src,
+                         (np.asarray(xy[:2], float), float(yaw))))
         hl, hw = L / 2 - sigma - self.cell / 2, W / 2 - sigma - self.cell / 2
         if hl <= 0 or hw <= 0:
             return False
@@ -187,6 +202,37 @@ class ToFMap:
                 weaker.append((X[k], Y[k], c[2] / c[0]))
         self._note("tof_body", weaker)
         return True
+
+    def replace(self, place, ray, centre):
+        """Put every reading and body where the cameras now put the robot. place(src) -> (xy,
+        yaw) of the marker from its corners with the current cameras, or None (a camera that
+        saw it is no longer placed: kept where it was); ray(xy, yaw) -> sensor origin and
+        direction; centre(xy, yaw) -> the body's middle. If nothing moved by half a cell or
+        turned by a degree, nothing changes. Returns how many moved."""
+        new, moved = [], 0
+        for kind, a, src, pose in self.log:
+            q = place(src) if src is not None else None
+            if q is None or pose is None:
+                new.append((kind, a, src, pose)); continue
+            xy, yaw = np.asarray(q[0][:2], float), float(q[1])
+            if kind == "body":
+                xy = np.asarray(centre(xy, yaw)[:2], float)
+            if np.hypot(*(xy - pose[0])) >= self.cell / 2 or abs(_wrap(yaw - pose[1])) >= np.radians(1):
+                moved += 1
+            new.append((kind, a, src, (xy, yaw)))
+        if not moved:
+            return 0
+        log, changes, counts = new, self.changes, self.counts
+        self.reset()
+        self.changes, self.counts = changes, counts
+        for kind, a, src, (xy, yaw) in log:
+            if kind == "obs":
+                o, u = ray(xy, yaw)
+                self.observe(o, u, a["d"], a["sigma"], a["motion"], src=src, pose=(xy, yaw))
+            else:
+                self.body(xy, yaw, a["size_m"], a["sigma"], a["motion"], src=src)
+        self.counts["tof_replaced"] = self.counts.get("tof_replaced", 0) + moved
+        return moved
 
     PRIOR_REAL = 2 / 3          # Laplace's rule after one return: the sensor saw something
 

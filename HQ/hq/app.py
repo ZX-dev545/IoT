@@ -819,6 +819,15 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
             tofmap.reset()
         if lc.version != seen_version:                 # camera poses changed: refresh geometry
             seen_version = lc.version
+            # the time-of-flight map's readings were placed where the cameras put the robot
+            # then; put them where the re-placed cameras put it (tofmap.replace)
+            from .tof import sensor_ray
+            with span("ToF readings re-placed"):
+                n_moved = tofmap.replace(lambda src: lc.pose(src),
+                                         lambda xy, yaw: sensor_ray(cfg, xy, yaw),
+                                         lambda xy, yaw: body_centre(cfg, xy, yaw))
+            if n_moved:
+                print(f"time-of-flight map: {n_moved} readings/bodies moved with the cameras' new placement")
             # No waiting for the fit to settle: any camera with a pose and an uncertainty is
             # used at once, and the map blurs by that uncertainty.
             settled = lc.usable()
@@ -946,7 +955,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                     with span("robot body clears space"):
                         dyn.add_robot_box(now, robot["centre"], robot["yaw"], body_m, rsig)
                         tofmap.body(robot["centre"][:2], robot["yaw"], body_m, rsig,
-                                    motion=auto.n_bursts if auto is not None else None)
+                                    motion=auto.n_bursts if auto is not None else None, src=list(corners))
                 if tof_rx is not None and near:
                     from .tof import sensor_ray
                     d_full = float(np.median([r["d"] for r in near])) / 1000
@@ -956,7 +965,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                                          np.radians(tcfg["model_half_angle_deg"]), rsig)
                     # where it ended: the sensor's own map, once per distinct pose (tofmap.py)
                     with span("ToF wall map (hits, misses)"):
-                        tofmap.observe(o, u, d_full, rsig, motion=auto.n_bursts if auto is not None else None)
+                        tofmap.observe(o, u, d_full, rsig, motion=auto.n_bursts if auto is not None else None,
+                                       src=list(corners), pose=(np.asarray(robot["pos"][:2], float), float(robot["yaw"])))
             with span("points and confidence") as s_:
                 P, conf = dyn.points_conf(now)
                 s_["n"] = len(P)
