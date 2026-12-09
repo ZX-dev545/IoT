@@ -143,6 +143,27 @@ def one_side(P, C):
     return (u @ m).min() > 0.05
 
 
+def by_direction(P, C):
+    """A group of edges the robot stands among (one chain can run past it: box 2, the jar, the
+    skirting line and the clutter behind the robot were one chain, 9 Dec) is cut into pieces by
+    direction from the robot, each on one side of it, so each piece's blanket (the hull of its
+    wrapping edges) stays in front of the robot instead of the whole group being dropped. Cuts go
+    at the widest gaps in direction first, so a group is only cut where it is thinnest."""
+    b = np.arctan2(P[:, 1] - C[1], P[:, 0] - C[0])
+    o = np.argsort(b); b = b[o]
+    gaps = np.diff(np.r_[b, b[0] + 2 * np.pi])
+    s = (int(np.argmax(gaps)) + 1) % len(b)                  # start after the widest gap: no piece crosses it
+    o = np.r_[o[s:], o[:s]]; b = np.unwrap(np.r_[b[s:], b[:s]])
+    todo, out = [(0, len(o))], []
+    while todo:
+        i, j = todo.pop()
+        if j - i < 4: continue
+        if one_side(P[o[i:j]], C): out.append(P[o[i:j]]); continue
+        k = i + 1 + int(np.argmax(np.diff(b[i:j])))          # widest gap inside this piece
+        todo += [(i, k), (k, j)]
+    return out
+
+
 above = m3d.Manifold.cube((40, 40, 20)).translate((-20, -20, 0))
 mesh = lambda M: (lambda m: (np.asarray(m.vert_properties)[:, :3].round(4).tolist(), np.asarray(m.tri_verts).tolist()))(M.simplify(0.002).to_mesh())
 CAM_H = {}                                            # camera hidden regions don't depend on the robot
@@ -169,23 +190,31 @@ def blankets(O2, yaw):
         # up and 5 cm from the robot at one stop, made the group surround the robot and vanish)
         P = P[np.linalg.norm(P[:, :2] - O3[:2], axis=1) > np.hypot(*BODY[:2]) / 2]
         if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
-        if not one_side(P, O3):
-            print(f"  object {o}: still surrounds the robot at ({O3[0]:+.2f}, {O3[1]:+.2f}); skipped"); continue
-        key = (int(o), P.tobytes())
-        if key not in CAM_H: CAM_H[key] = hidden(P, CAMS[0].centre) ^ hidden(P, CAMS[1].centre) ^ above
-        HC = CAM_H[key]
-        if TRAIL == "fog":
-            # the stream behind the object is hidden from the robot's blanket, which is no
-            # observation: only what the blanket wraps (the hull of the wrapping edges) is solid
-            core = m3d.Manifold.hull_points(P)
-            solid = HC ^ core; fog = HC - solid
-        else:
-            solid = HC ^ hidden(P, O3); fog = HC - solid
-        if HC.volume() < 1e-6: continue
-        (sv, sf), (fv, ff) = mesh(solid), mesh(fog)
-        objs.append(dict(o=int(o), top=float(P[:, 2].max()), solid=round(solid.volume() * 1e3, 3), fog=round(fog.volume() * 1e3, 3),
-                         sv=sv, sf=sf, fv=fv, ff=ff))
+        pieces = [P] if one_side(P, O3) else by_direction(P, O3)
+        if len(pieces) > 1:
+            print(f"  object {o}: runs past the robot at ({O3[0]:+.2f}, {O3[1]:+.2f}); cut into {len(pieces)} pieces by direction")
+        for P in pieces:
+            if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
+            fire(o, P, O3, objs)
     return lines, objs
+
+
+def fire(o, P, O3, objs):
+    """The blanket over one group of wrapping-edge points P (all on one side of the robot)."""
+    key = (int(o), P.tobytes())
+    if key not in CAM_H: CAM_H[key] = hidden(P, CAMS[0].centre) ^ hidden(P, CAMS[1].centre) ^ above
+    HC = CAM_H[key]
+    if TRAIL == "fog":
+        # the stream behind the object is hidden from the robot's blanket, which is no
+        # observation: only what the blanket wraps (the hull of the wrapping edges) is solid
+        core = m3d.Manifold.hull_points(P)
+        solid = HC ^ core; fog = HC - solid
+    else:
+        solid = HC ^ hidden(P, O3); fog = HC - solid
+    if HC.volume() < 1e-6: return
+    (sv, sf), (fv, ff) = mesh(solid), mesh(fog)
+    objs.append(dict(o=int(o), top=float(P[:, 2].max()), solid=round(solid.volume() * 1e3, 3), fog=round(fog.volume() * 1e3, 3),
+                     sv=sv, sf=sf, fv=fv, ff=ff))
 
 
 # robot positions: where it really is at this tick, then a drive round box 1 over open floor (stops

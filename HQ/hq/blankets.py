@@ -188,7 +188,7 @@ class BlanketMap:
         if g is None or robot is None:
             return [], dict(status=self.status)
         out_obj = [] if sp is None else self.outside(g, sp)
-        O2 = np.asarray(robot.get("centre", robot["pos"])[:2], float)
+        O2 = np.asarray((robot["centre"] if "centre" in robot else robot["pos"])[:2], float)
         yaw = float(robot["yaw"])
         c = self.cache
         if c is not None and c["version"] == version and np.linalg.norm(O2 - c["O2"]) < REFIRE_M \
