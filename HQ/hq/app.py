@@ -433,11 +433,15 @@ def footprint_points(meshes, step=0.03):
     return np.array(out).reshape(-1, 3)
 
 
-def planner_objects(meshes, P, prob, psig, step=0.03):
+def planner_objects(meshes, P, prob, psig, step=0.03, drive_over=0.0):
     """Each obstacle as one rigid object for the planner (planner.object_hit): its footprint
     sampled every `step` m, its height, the chance it is real (its likeliest point's) and
     how far it may be off (its points' largest uncertainty). Its points move together when a
-    camera pose is off, so they are one uncertainty, not many independent ones."""
+    camera pose is off, so they are one uncertainty, not many independent ones.
+
+    Height: one whose top is under drive_over (robot.drive_over_mm) is something the robot
+    drives over and is left out; one whose top is within 2 sd of that (its points' uncertainty)
+    can't be told from one, so it is at most even odds (as blankets.py does)."""
     out = []
     P = np.asarray(P, float).reshape(-1, 3)
     for v, f in meshes:
@@ -448,10 +452,14 @@ def planner_objects(meshes, P, prob, psig, step=0.03):
         hull = cv2.convexHull(v[:, :2].astype(np.float32))
         mine = np.array([cv2.pointPolygonTest(hull, (float(x), float(y)), True) >= -0.02
                          for x, y in P[:, :2]], bool) if len(P) else np.zeros(0, bool)
-        out.append(dict(xy=fp[:, :2], h=float(v[:, 2].max()),
-                        p=float(np.max(prob[mine])) if mine.any() else 0.84,
-                        sigma=float(np.max(psig[mine])) if mine.any() else
-                        (float(np.median(psig)) if len(psig) else 0.0)))
+        top = float(v[:, 2].max())
+        if top < drive_over:
+            continue
+        sg = float(np.max(psig[mine])) if mine.any() else (float(np.median(psig)) if len(psig) else 0.0)
+        pr = float(np.max(prob[mine])) if mine.any() else 0.84
+        if top < drive_over + 2 * sg:
+            pr = min(pr, 0.5)
+        out.append(dict(xy=fp[:, :2], h=top, p=pr, sigma=sg))
     return out
 
 
@@ -1038,7 +1046,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 # by space proven empty (planner.object_hit); their footprints, not just their
                 # corner points: a box's middle is as solid as its corners
                 with span("obstacles as objects", n=len(meshes)):
-                    objs = planner_objects(meshes, Pc, prob_c, ps_c) if plan_src["corners"] else []
+                    objs = planner_objects(meshes, Pc, prob_c, ps_c,
+                                           drive_over=cfg["robot"].get("drive_over_mm", 10) / 1000)                         if plan_src["corners"] else []
                 if blanket_map is not None:
                     # blankets fired from where the robot is now (blankets.py): solid, fog, spikes
                     with span("blankets fired from the robot"):

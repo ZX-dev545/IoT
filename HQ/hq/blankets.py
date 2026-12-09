@@ -62,7 +62,16 @@ class BlanketMap:
         self.status = "waiting for both cameras' poses and frames"
         self.lock = threading.Lock()
         body = np.array(cfg["robot"]["body_mm"]) / 1000
-        self.band = (0.02, float(body[2]) + 0.02)
+        # Height band that can touch the robot: from what it drives over (robot.drive_over_mm:
+        # a flat sheet of paper or card, a rug's edge) to just above its top. Below it: nothing.
+        self.drive_over = cfg["robot"].get("drive_over_mm", 10) / 1000
+        self.band = (self.drive_over, float(body[2]) + 0.02)
+        # Up to sure_h a height can't be told from one the robot drives over: a flat thing's
+        # edges come out up to about 2 sd of the edges' height spread above where it really is
+        # (the top of many noisy heights; the marker sheet's reached 2.5 cm with sd 1.3 cm,
+        # 9 Dec, and blocked the floor round it). There a blanket's solid counts as unsure (even
+        # odds, like fog); above it, solid. Set from each edge map's own spread (_load).
+        self.sure_h = self.drive_over + 2 * 0.013
 
     # ---------- the edge map, in the background ----------
     def feed(self, cams, imgs, robot, now=None):
@@ -133,8 +142,10 @@ class BlanketMap:
             sys.modules.pop("blanket_common", None)
             exec(compile(src, "blanket_robot.py", "exec"), g)
             self._carry_sticky(g)
+            sd = float(np.median(g["SD"])) if len(g["SD"]) else 0.013     # the edges' height spread
             with self.lock:
                 self.ns, self.map_t, self.cache = g, t, None
+                self.sure_h = self.drive_over + 2 * sd
                 self.version += 1
             self.status = f"edge map {self.version}: {len(g['P3'])} edges, {len(set(g['OBJ']))} objects"
         except Exception as e:                  # keep the last good map
@@ -218,14 +229,17 @@ class BlanketMap:
             # (median 1.3 cm) is under one 2 cm cell. With each object's height spread as a rigid
             # shift, the planner tried every shift with the robot's footprint drawn round it: 85 000
             # drawings, 30 s a tick (live, 9 Dec); 0.8 s without.
-            for key, p in (("s", P_SOLID), ("f", P_FOG)):
+            # solid above sure_h; solid lower down (drive_over..sure_h) as unsure as fog; fog
+            for key, p, band, kind in (("s", P_SOLID, (self.sure_h, self.band[1]), "solid"),
+                                       ("s", P_FOG, (self.band[0], self.sure_h), "low"),
+                                       ("f", P_FOG, self.band, "fog")):
                 try:
-                    xy, h = self._footprint(g, o[key + "v"], o[key + "f"])
+                    xy, h = self._footprint(g, o[key + "v"], o[key + "f"], band)
                 except Exception as e:          # one bad mesh must not drop every blanket this tick
-                    print(f"blankets: object {o['o']} {key}: {e!r}; skipped")
+                    print(f"blankets: object {o['o']} {kind}: {e!r}; skipped")
                     continue
                 if len(xy):
-                    out.append(dict(xy=xy, h=h, p=p, sigma=0.0, kind="solid" if key == "s" else "fog", o=o["o"]))
+                    out.append(dict(xy=xy, h=h, p=p, sigma=0.0, kind=kind, o=o["o"]))
             solid_l += o["solid"]; fog_l += o["fog"]
         n_spike = 0
         for l in lines:
@@ -233,7 +247,7 @@ class BlanketMap:
             if l["k"] == "spike" and P[:, 2].max() >= self.band[0] and P[:, 2].min() <= self.band[1]:
                 n_spike += 1
                 out.append(dict(xy=g["dense"](P, STEP / 2)[:, :2], h=float(min(P[:, 2].max(), self.band[1])),
-                                p=P_SOLID, sigma=0.0, kind="spike", o=l["o"]))
+                                p=P_SOLID if P[:, 2].max() >= self.sure_h else P_FOG, sigma=0.0, kind="spike", o=l["o"]))
         summary = dict(edge_map=version, map_age_s=round(time.time() - self.map_t, 0), objects=len(objs),
                        solid_l=round(solid_l, 1), fog_l=round(fog_l, 1), spikes=n_spike,
                        fire_ms=round(1000 * (time.time() - t0)),
@@ -243,12 +257,14 @@ class BlanketMap:
         self.cache = dict(version=version, O2=O2, yaw=yaw, objs=out, summary=summary, t=time.time())
         return out + out_obj, dict(summary, status=self.status, **self.job(), fired_s_ago=0.0)
 
-    def _footprint(self, g, v, f):
-        """Floor points (every STEP m) under the part of a mesh in the robot's height band, and its top."""
-        if not v:
+    def _footprint(self, g, v, f, band=None):
+        """Floor points (every STEP m) under the part of a mesh in a height band (default the
+        robot's), and its top."""
+        band = self.band if band is None else band
+        if not v or band[1] <= band[0]:
             return np.zeros((0, 2)), 0.0
         m3d = g["m3d"]
-        slab = m3d.Manifold.cube((40, 40, self.band[1] - self.band[0])).translate((-20, -20, self.band[0]))
+        slab = m3d.Manifold.cube((40, 40, band[1] - band[0])).translate((-20, -20, band[0]))
         M = m3d.Manifold(m3d.Mesh(vert_properties=np.array(v, np.float32), tri_verts=np.array(f, np.uint32))) ^ slab
         if M.is_empty():
             return np.zeros((0, 2)), 0.0
@@ -263,7 +279,7 @@ class BlanketMap:
         for p in polys:                         # thin parts: keep their outline too
             cv2.polylines(mask, [np.round((p - lo) / STEP * 8).astype(np.int32)], True, 1, 1, shift=3)
         ys, xs = np.nonzero(mask)
-        top = float(min(np.asarray(M.to_mesh().vert_properties)[:, 2].max(), self.band[1]))
+        top = float(min(np.asarray(M.to_mesh().vert_properties)[:, 2].max(), band[1]))
         return np.c_[lo[0] + xs * STEP, lo[1] + ys * STEP], top
 
     def close(self):

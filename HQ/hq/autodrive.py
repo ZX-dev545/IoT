@@ -8,7 +8,10 @@ robot really is. That makes the loop indifferent to slow or late pictures (Wi-Fi
 placement (livecal.py) as a side effect of driving: no calibration phase.
 
 Each burst either turns toward the next point on the path (if it is more than
-turn_deg off the robot's heading) or drives forward, steering a little toward it. The
+turn_deg off the robot's heading) or drives forward, steering a little toward it. A turn
+lasts as long as this robot needs to turn by the error (turn_ms), learnt from its own turns:
+fixed 0.15 s bursts turned it about 30 deg each (median over the 7-9 Dec runs), so it could not
+turn by less, and anything under 25 deg was left to steering while driving. The
 robot's firmware stops by itself when a command's time runs out, and refuses forward
 motion when its time-of-flight sensor sees something closer than TOF_STOP_MM.
 """
@@ -18,7 +21,7 @@ import numpy as np
 
 
 class AutoDrive:
-    def __init__(self, link, speed=0.45, burst_s=0.3, turn_s=0.15, turn_deg=25.0, lookahead_m=0.12,
+    def __init__(self, link, speed=0.45, burst_s=0.3, turn_s=0.15, turn_deg=8.0, lookahead_m=0.12,
                  lost_s=3.0, clearance_mm=300, track_m=0.17, body=None):
         self.link = link
         # Never drive forward while the time-of-flight sensor sees something closer than this
@@ -45,6 +48,7 @@ class AutoDrive:
         # radian of turn takes the time of track_m of forward driving (body width as track).
         self.track_m = track_m
         self.moves = dict(turn=[], forward=[])   # recent |yaw change| (rad) / distance (m) per burst
+        self.turn_obs = []                       # recent (turn burst ms, |yaw change| rad): turn_ms
         self._pending = None             # (kind, pos, yaw, end) of the burst awaiting its result
         # The body relative to the marker (body.geometry: front, back, left, right, off), and
         # the point it turns about on the spot (robot frame, from the marker), learnt from
@@ -133,9 +137,37 @@ class AutoDrive:
         self._pending = None
         if k[0] == "turn":
             v = abs((yaw - k[2] + np.pi) % (2 * np.pi) - np.pi)
+            if len(k) > 4:
+                self.turn_obs = (self.turn_obs + [(k[4], v)])[-20:]
         else:
             v = float(np.linalg.norm(pos - k[1]))
         self.moves[k[0]] = (self.moves[k[0]] + [v])[-15:]
+
+    TURN_PRIOR = (150, np.radians(30))   # one 0.15 s burst turned ~30 deg (7-9 Dec runs)
+
+    def turn_model(self):
+        """How turning time becomes turn: yaw = rate x (ms - dead). dead: the part of a burst
+        spent getting the wheels going (static friction, motor spin-up). Fitted to this
+        robot's own recent turns once they span two durations at least 30 ms apart; before
+        that, the prior's rate through zero. Returns (rate rad/ms, dead ms)."""
+        o = np.array(self.turn_obs, float).reshape(-1, 2)
+        ms0, y0 = self.TURN_PRIOR
+        if len(o) >= 3 and np.ptp(o[:, 0]) >= 30:
+            A = np.c_[o[:, 0], -np.ones(len(o))]
+            (rate, rd), *_ = np.linalg.lstsq(A, o[:, 1], rcond=None)
+            if rate > 1e-5:
+                return float(rate), float(np.clip(rd / rate, 0, o[:, 0].max()))
+        if len(o) >= 3:                                  # one duration so far: rate through zero
+            return float(np.median(o[:, 1] / o[:, 0])), 0.0
+        return y0 / ms0, 0.0
+
+    def turn_ms(self, err):
+        """Burst length to turn by |err|: dead time plus |err| at the learnt rate, at least
+        what turns it a degree beyond the dead time (shorter does nothing worth a stop-and-go
+        cycle), at most twice the default burst (big turns take several, re-aimed each)."""
+        rate, dead = self.turn_model()
+        lo = dead + np.radians(1) / rate
+        return int(round(np.clip(dead + abs(err) / rate, max(lo, 40), 2000 * self.turn_s)))
 
     def set_goal(self, xy):
         self.goal = None if xy is None else np.asarray(xy[:2], float)
@@ -243,7 +275,8 @@ class AutoDrive:
                 self.status = "backing off: too close to something to turn here"
                 return
             s = self.speed * np.sign(err)                # + = turn left (anticlockwise)
-            ack, dur, what = self.link.drive(-s, s, ms=int(1000 * self.turn_s)), self.turn_s, "turning"
+            ms = self.turn_ms(err)                        # as long as this robot needs for err
+            ack, dur, what = self.link.drive(-s, s, ms=ms), ms / 1000, "turning"
         elif tof_mm is not None and tof_mm < self.clearance_mm:
             # the sensor outranks the map: stop; the reading is in the map as an obstacle
             # (app.py), so the next plan goes round it, starting with a turn
@@ -253,7 +286,8 @@ class AutoDrive:
                            f"(under {self.clearance_mm} mm); re-planning round it")
             return
         else:
-            k_s = err / self.turn * 0.5                   # steer: up to half speed difference
+            # steer: up to half speed difference at the turn-on-the-spot threshold
+            k_s = float(np.clip(err / self.turn, -1, 1)) * 0.5
             ack = self.link.drive(self.speed * (1 - k_s), self.speed * (1 + k_s), ms=int(1000 * self.burst_s))
             dur, what = self.burst_s, "forward"
         self.last_ack = ack
@@ -261,7 +295,8 @@ class AutoDrive:
         self.bursts = [b for b in self.bursts if b[1] > now - 10] + [(now, self.busy_until)]
         self.n_bursts += 1
         if ack is not None and not ack.refused:
-            self._pending = ("turn" if what == "turning" else "forward", marker, yaw, self.busy_until)
+            self._pending = ("turn" if what == "turning" else "forward", marker, yaw, self.busy_until,
+                             *((ms,) if what == "turning" else ()))
         if ack is None:
             self.status = "robot not answering"
         elif ack.refused:

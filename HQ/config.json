@@ -46,7 +46,8 @@
       22,
       22
     ],
-    "marker_height_mm": 82
+    "marker_height_mm": 82,
+    "drive_over_mm": 10
   },
   "region": null,
   "rate_hz": 2.0,
