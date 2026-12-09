@@ -25,6 +25,7 @@ class AutoDrive:
                  lost_s=3.0, clearance_mm=300, track_m=0.17, body=None, tof_half_deg=12.5):
         self.link = link
         self.tof_half = np.radians(tof_half_deg)
+        self.block = None                # (marker xy, heading, time) where the ToF last blocked
         # Never drive forward while the time-of-flight sensor sees something closer than this
         # (sensor to obstacle; the sensor is at the body's front, on its centreline, and one burst
         # travels up to ~10 cm). The firmware's own stop (TOF_STOP_MM, 150) is the last resort;
@@ -259,7 +260,21 @@ class AutoDrive:
         target = path[k]
         err = (np.arctan2(*(target - pos)[::-1]) - yaw + np.pi) % (2 * np.pi) - np.pi
         escape = None
-        if tof_fresh and tof_mm is not None and tof_mm < self.clearance_mm and abs(err) <= self.turn:
+        blocked_now = tof_fresh and tof_mm is not None and tof_mm < self.clearance_mm
+        if blocked_now:
+            self.block = (marker.copy(), yaw, now)
+        elif self.block is not None and (np.linalg.norm(marker - self.block[0]) > 0.15 or now - self.block[2] > 60):
+            self.block = None                        # left the spot (or long ago): forgotten
+        if not blocked_now and self.block is not None and abs(err) > self.turn:
+            # Turned away from a close reading, and the path points back towards it: the
+            # planner lets the body come closer than the 30 cm clearance, so the path keeps
+            # leading there. Turning back only meets the reading again (9 Dec 17:44 run: 12
+            # minutes of turning +25 deg away and -27 deg back). With the sensor clear this
+            # way, drive out of the spot instead; the next plan starts from somewhere new.
+            back = (self.block[1] - np.arctan2(*(target - pos)[::-1]) + np.pi) % (2 * np.pi) - np.pi
+            if abs(back) <= 2 * self.tof_half:
+                err, escape = 0.0, target
+        if blocked_now and abs(err) <= self.turn:
             # Blocked ahead, and the path still starts straight ahead: the planner lets the body
             # come closer than the ToF clearance before it bends away. Neither moved (9 Dec: 13
             # minutes facing a reading at 22 cm, the path going 13 cm on, then right). So turn
@@ -314,6 +329,8 @@ class AutoDrive:
             k_s = float(np.clip(err / self.turn, -1, 1)) * 0.5
             ack = self.link.drive(self.speed * (1 - k_s), self.speed * (1 + k_s), ms=int(1000 * self.burst_s))
             dur, what = self.burst_s, "forward"
+            if escape is not None:
+                what = "forward, out of the spot blocked by the time-of-flight sensor (path leads back there)"
         self.last_ack = ack
         self.busy_until = time.time() + dur
         self.bursts = [b for b in self.bursts if b[1] > now - 10] + [(now, self.busy_until)]
@@ -326,4 +343,5 @@ class AutoDrive:
         elif ack.refused:
             self.status = f"blocked: time-of-flight reading {ack.tof_mm} mm; re-planning"
         else:
-            self.status = f"{what}, {np.degrees(err):+.0f}° to the path, {plan['status']}"
+            self.status = (f"{what}, {plan['status']}" if what.startswith("forward, out") else
+                           f"{what}, {np.degrees(err):+.0f}° to the path, {plan['status']}")

@@ -514,12 +514,18 @@ def plan(sp, P, prob, psig, start, goal, r_robot, objects=(), fl=None, pre=None,
         # The robot is where the map says it can't be (a point within its footprint: the
         # map blurred an obstacle onto it, or it came up against one). It is there, so that
         # is wrong by at least the robot's size; let it leave through the blocked patch it
-        # stands in, at a high cost, rather than freeze.
+        # stands in, at a high cost, rather than freeze. Only within the robot's own reach
+        # (r_robot) of where it stands: being there proves the map wrong by that much and no
+        # more. The whole connected patch was let through before, and on 9 Dec (17:44 run)
+        # that patch ran on into box 1's blanket; the path went through box 1 (cost 427,000
+        # against ~1.3 for a clear one) and the robot drove into the box.
         from scipy.ndimage import label
         blocked = blocked.copy()
+        ii, jj = np.meshgrid(np.arange(nx), np.arange(ny), indexing="ij")
+        near = np.hypot(ii - s[0], jj - s[1]) * cell <= r_robot
         for b in range(p.shape[0]):
             if blocked[b][s]:
-                lab, _ = label(blocked[b], structure=np.ones((3, 3)))
+                lab, _ = label(blocked[b] & near, structure=np.ones((3, 3)))
                 blocked[b] &= lab != lab[s]
     if blocked[:nb, g[0], g[1]].all():
         return dict(path=None, status="goal is (probably) occupied", p=p, prior=prior)
@@ -597,7 +603,7 @@ def plan(sp, P, prob, psig, start, goal, r_robot, objects=(), fl=None, pre=None,
                        f"(taken as {100 * prior:.0f}% likely occupied)")
 
 
-def path_cost(sp, p, path, yaw=None, turn_m=0.0, free_rad=0.0, p_pts=None, look_m=0.12):
+def path_cost(sp, p, path, yaw=None, turn_m=0.0, free_rad=0.0, p_pts=None, look_m=0.12, reach=np.inf):
     """A path's cost on a hit-chance grid (nb, nx, ny), the way plan() counts it: each
     piece's length over the chance it is clear at the piece's heading (sampled every half
     cell), plus the turn at the start. Where the path bends, the robot turns on the spot:
@@ -646,8 +652,9 @@ def path_cost(sp, p, path, yaw=None, turn_m=0.0, free_rad=0.0, p_pts=None, look_
     if p_pts is not None and len(ij):
         p_pts = p_pts if p_pts.ndim == 3 else p_pts[None]
         bp = p_pts[bb, ij[:, 0], ij[:, 1]] > 0.5
-        # leaving the blocked patch the robot stands in is allowed (plan() does the same)
-        start_patch = np.cumprod(bp) > 0
+        # leaving the blocked patch the robot stands in is allowed, within the robot's reach
+        # of the start (plan() does the same)
+        start_patch = np.cumprod(bp & (np.linalg.norm(xy - xy[0], axis=1) <= reach)) > 0
         hit = np.nonzero(bp & ~start_patch)[0]
         if len(hit):
             blocked_k = int(hit[0])
@@ -716,7 +723,7 @@ class PlanLog:
         gap = max(float(np.min(np.linalg.norm(old_xy - q, axis=1))) for q in nP)
         if gap <= 2 * cell:
             return None
-        old_now = path_cost(sp, p, old_xy, yaw, turn_m, free_rad, p_pts=p_pts)
+        old_now = path_cost(sp, p, old_xy, yaw, turn_m, free_rad, p_pts=p_pts, reach=r_robot)
         if old_now["blocked_at"] is None and old_now["cost"] <= new["cost"]:
             plan["path"] = old_xy.tolist()
             plan["kept"] = True
