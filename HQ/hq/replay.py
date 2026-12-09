@@ -18,21 +18,69 @@ import glob
 import itertools
 import json
 import os
+import threading
 import time
 
 import cv2
 
 
 class Clock:
-    def __init__(self, t_first, speed=1.0, start_s=0.0):
+    """Recorded time on the wall clock, with pause, play and seek (the dashboard's replay bar).
+
+    Paused: recorded time stands still and the live loop skips its ticks (one tick is still run
+    after a seek, so the new place shows). HQ's own memory (obstacles fading, ToF cells) runs on
+    the wall clock, so after a long pause it has aged as if the run had gone quiet that long.
+    Seek: jumps recorded time, forwards or back. What HQ has built so far (camera placement, map)
+    carries over; the map refills from the pictures at the new place within a few ticks."""
+
+    def __init__(self, t_first, speed=1.0, start_s=0.0, t_last=None):
+        self.t_first, self.t_last = t_first, t_last
         self.t0, self.speed = t_first + start_s, speed
         self.wall0 = time.time()
+        self.paused, self.t_pause, self.pending = False, None, 0
+        self.lock = threading.Lock()
 
     def to_wall(self, t_rec):
         return self.wall0 + (t_rec - self.t0) / self.speed
 
     def rec_now(self):
+        if self.paused:
+            return self.t_pause
         return self.t0 + (time.time() - self.wall0) * self.speed
+
+    def pause(self):
+        with self.lock:
+            if not self.paused:
+                self.t_pause = self.rec_now()
+                self.paused = True
+
+    def play(self):
+        with self.lock:
+            if self.paused:
+                self.t0, self.wall0 = self.t_pause, time.time()
+                self.paused = False
+
+    def seek(self, t_run):
+        """Jump to t_run seconds into the run."""
+        with self.lock:
+            end = (self.t_last if self.t_last is not None else self.t_first + 1e9) - self.t_first
+            target = self.t_first + min(max(float(t_run), 0.0), end)
+            self.t0, self.wall0 = target, time.time()
+            if self.paused:
+                self.t_pause = target
+                self.pending += 1            # run one tick so the new place shows
+
+    def take_tick(self):
+        """While paused: whether the loop should still run one tick (after a seek)."""
+        with self.lock:
+            if self.pending:
+                self.pending -= 1
+                return True
+            return False
+
+    def state(self):
+        return dict(t=round(self.rec_now() - self.t_first, 2), paused=self.paused, speed=self.speed,
+                    dur=None if self.t_last is None else round(self.t_last - self.t_first, 2))
 
 
 class ReplayStream:
@@ -110,7 +158,8 @@ def open_replay(cfg, run, cams, speed=1.0, start_s=0.0):
     ticks = [json.loads(l) for l in open(os.path.join(run, "scene.jsonl"))]
     ticks = [tk for tk in ticks if tk.get("frame_t")]
     recorded = [c["name"] for c in json.load(open(os.path.join(run, "cameras.json")))]
-    clock = Clock(min(min(tk["frame_t"]) for tk in ticks), speed, start_s)
+    clock = Clock(min(min(tk["frame_t"]) for tk in ticks), speed, start_s,
+                  t_last=max(max(tk.get("t", 0), *tk["frame_t"]) for tk in ticks))
     streams = [ReplayStream(run, c.name, recorded.index(c.name), ticks, clock) for c in cams]
     for c in cams:
         c.undistort = lambda img: img          # recorded pictures are already undistorted

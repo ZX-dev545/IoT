@@ -14,6 +14,9 @@ never waits for the loop, and the loop never waits for a browser (7 Dec 2026).
 - POST /goal {x, y} or {clear: true}: taken by the loop on its next tick.
 - POST /stop: stops the robot at once, from this thread (on_stop), then clears the goal.
 - POST /cameras {"may_move": bool}: switches the "cameras may move" assumption (taken by the main loop).
+- GET /replay.json: a replay's position (t s into the run, dur, paused, speed); 404 when live.
+- POST /replay {"action": "pause" | "play" | "seek", "t": s into the run}: from this thread
+  (the loop skips its ticks while paused, so it could not take a post then).
 """
 import json
 import os
@@ -39,6 +42,7 @@ class SceneServer:
         self._asked = {}             # name -> when a browser last asked for it
         self.log = deque(maxlen=400)  # (time, line) of what HQ printed
         self.on_stop = None          # called on POST /stop, from the request's thread
+        self.replay = None           # replay.Clock when replaying: /replay.json, POST /replay
         self.requests = 0
         self.history = None          # history.History: per-technique performance over the run
 
@@ -96,6 +100,26 @@ class SceneServer:
                         srv._posts.append(("/goal", dict(clear=True)))
                     self._send(204)
                     return
+                if self.path == "/replay":
+                    if srv.replay is None:
+                        self._send(404)
+                        return
+                    try:
+                        data = json.loads(raw or b"{}")
+                        a = data["action"]
+                        if a == "pause":
+                            srv.replay.pause()
+                        elif a == "play":
+                            srv.replay.play()
+                        elif a == "seek":
+                            srv.replay.seek(float(data["t"]))
+                        else:
+                            raise ValueError(a)
+                    except (ValueError, KeyError, TypeError):
+                        self._send(400)
+                        return
+                    self._send(200, json.dumps(srv.replay.state()).encode())
+                    return
                 if self.path not in ("/goal", "/cameras"):
                     self._send(404)
                     return
@@ -115,6 +139,12 @@ class SceneServer:
             def do_GET(self):
                 srv.requests += 1
                 path, _, query = self.path.partition("?")
+                if path == "/replay.json":
+                    if srv.replay is None:
+                        self._send(404)
+                    else:
+                        self._send(200, json.dumps(srv.replay.state()).encode())
+                    return
                 if path == "/scene.json":
                     q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
                     with srv._lock:

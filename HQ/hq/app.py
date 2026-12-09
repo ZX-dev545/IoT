@@ -656,6 +656,8 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
         free = FreeSpace(cfg)
         print(f"time-of-flight: listening on UDP {tof_rx.port}, logging to {tof_rx.log_path}")
     server = SceneServer(cfg.get("viewer_port", 8000)).start()
+    if replay:
+        server.replay = streams[0].clock       # the dashboard's pause / play / seek
     import sys
     from .server import Tee
     if not isinstance(sys.stdout, Tee):              # what HQ prints, for the dashboard too
@@ -749,6 +751,10 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
             timing[name] = round(1000 * (now_ - _t[0]))
             tm.lap(name, 1000 * (now_ - _t[0]))
             _t[0] = now_
+        clock = getattr(streams[0], "clock", None)
+        if clock is not None and clock.paused and not clock.take_tick():
+            time.sleep(0.1)                  # replay paused (dashboard): the last map stays shown
+            continue
         if all(getattr(s, "done", lambda: False)() for s in streams):
             if not finished:
                 finished = True

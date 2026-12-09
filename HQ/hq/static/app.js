@@ -1257,3 +1257,31 @@ addEventListener("keydown", e => {
   if (e.key === "t") setMapView(st.mapView === "top" ? "3d" : "top");
   if (e.key === "Escape") closeMenu();
 });
+
+// ---------- replay bar (hq replay): pause, play, seek. Talks to the replay clock directly
+// (POST /replay), not through the loop, which skips its ticks while paused. ----------
+{
+  const bar = document.getElementById("replay"), seek = document.getElementById("rp-seek"),
+    play = document.getElementById("rp-play"), time_ = document.getElementById("rp-time");
+  let st = null, dragging = false;
+  const mmss = t => { t = Math.max(0, Math.round(t)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+  const show = s => {
+    if (!s) return;
+    st = s; bar.hidden = false;
+    const dur = s.dur ?? 0, t = Math.min(s.t, dur);
+    seek.max = String(dur);
+    if (!dragging) seek.value = String(t);
+    play.innerHTML = s.paused ? "&#x25B6;" : "&#x23F8;";
+    play.title = s.paused ? "Play" : "Pause";
+    time_.textContent = `${mmss(dragging ? +seek.value : t)} / ${mmss(dur)}${s.speed !== 1 ? `  ${s.speed}x` : ""}${s.paused ? "  paused" : ""}`;
+  };
+  const send = body => fetch("/replay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(r => r.ok ? r.json() : null).then(show).catch(() => {});
+  const pollReplay = () => fetch("/replay.json").then(r => r.ok ? r.json() : null).then(s => { if (s) show(s); else bar.hidden = true; }).catch(() => {});
+  play.onclick = () => send({ action: st?.paused ? "play" : "pause" });
+  document.getElementById("rp-back").onclick = () => send({ action: "seek", t: (st?.t ?? 0) - 10 });
+  document.getElementById("rp-fwd").onclick = () => send({ action: "seek", t: (st?.t ?? 0) + 10 });
+  seek.addEventListener("input", () => { dragging = true; if (st) show(st); });
+  seek.addEventListener("change", () => { dragging = false; send({ action: "seek", t: +seek.value }); });
+  setInterval(pollReplay, 500); pollReplay();
+}

@@ -17,6 +17,13 @@
   <header>
     <div class="brand"><div class="logo">HQ</div><div><b>Robot navigation</b><br><span>CCTV-assisted SLAM Demo</span></div></div>
     <div id="pills"></div>
+    <div id="replay" hidden title="Replay: pause, play, or drag to any point in the run">
+      <button id="rp-back" title="Back 10 s">&#x27F2; 10</button>
+      <button id="rp-play" title="Pause / play">&#x23F8;</button>
+      <button id="rp-fwd" title="Forward 10 s">10 &#x27F3;</button>
+      <input id="rp-seek" type="range" min="0" max="1" step="0.5" value="0">
+      <span id="rp-time" class="num mono">0:00 / 0:00</span>
+    </div>
     <div class="seg" id="mode" title="What the dashboard shows: a mission overview, or everything a developer needs">
       <button data-mode="mission" class="on">Mission</button><button data-mode="dev">Developer</button>
     </div>

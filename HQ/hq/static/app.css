@@ -268,3 +268,13 @@ table.lt tr.lt-d0 td { font-weight: 600; border-top: 1px solid var(--line-2, var
 table.lt tr.lt-d0 td:first-child { color: var(--text); }
 table.lt tr.lt-d2 td, table.lt tr.lt-d3 td { color: var(--muted); }
 table.events tr.sel td { background: var(--accent-dim); }
+
+/* ---------- replay bar (hq replay): pause, play, seek ---------- */
+#replay { display: flex; align-items: center; gap: 6px; flex: 1 0 300px; max-width: 560px; }   /* the pills shrink first */
+#replay[hidden] { display: none; }
+#replay button { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 3px 8px;
+  cursor: pointer; white-space: nowrap; }
+#replay button:hover { border-color: var(--accent); }
+#replay #rp-play { min-width: 34px; color: var(--accent); }
+#replay input[type=range] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+#replay #rp-time { color: var(--muted); font-size: 12px; white-space: nowrap; }
