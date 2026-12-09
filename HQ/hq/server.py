@@ -14,6 +14,7 @@ never waits for the loop, and the loop never waits for a browser (7 Dec 2026).
 - POST /goal {x, y} or {clear: true}: taken by the loop on its next tick.
 - POST /stop: stops the robot at once, from this thread (on_stop), then clears the goal.
 - POST /cameras {"may_move": bool}: switches the "cameras may move" assumption (taken by the main loop).
+- POST /sources {"corners"|"blankets"|"tof"|"unknown": bool}: what the planner plans around (taken by the loop).
 - GET /replay.json: a replay's position (t s into the run, dur, paused, speed); 404 when live.
 - POST /replay {"action": "pause" | "play" | "seek", "t": s into the run}: from this thread
   (the loop skips its ticks while paused, so it could not take a post then).
@@ -120,13 +121,15 @@ class SceneServer:
                         return
                     self._send(200, json.dumps(srv.replay.state()).encode())
                     return
-                if self.path not in ("/goal", "/cameras"):
+                if self.path not in ("/goal", "/cameras", "/sources"):
                     self._send(404)
                     return
                 try:
                     data = json.loads(raw or b"{}")
                     if self.path == "/cameras":
                         data = dict(may_move=bool(data["may_move"]))
+                    elif self.path == "/sources":
+                        data = {k: bool(data[k]) for k in ("corners", "blankets", "tof", "unknown") if k in data}
                     elif not data.get("clear"):
                         data = dict(x=float(data["x"]), y=float(data["y"]))
                 except (ValueError, KeyError, TypeError):

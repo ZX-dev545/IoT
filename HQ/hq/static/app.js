@@ -1046,6 +1046,39 @@ document.addEventListener("change", e => {
   fetch("/cameras", { method: "POST", headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ may_move: b.checked }) }).catch(() => {});
 });
+// ---- What the planner plans around (POST /sources), and a button that makes the 3D map show
+// just that: the sources it uses and what it made of them (collision chance, path) ----
+const SOURCES = [
+  ["corners", "Camera obstacles (corners)", "blue solids: clusters of corners both cameras matched", ["obstacles"]],
+  ["blankets", "Blankets (from the robot)", "solid, fog at even odds, spikes, floor outside the room", ["blankets"]],
+  ["tof", "Time-of-flight readings", "each reading one thing somewhere on its arc", ["tofwall", "beam"]],
+  ["unknown", "Unknown-space guess", "columns nothing has seen, as likely occupied as the seen ones (off with blankets: their fog stands for it)", ["fog", "unseen"]],
+];
+const PLANNER_ALWAYS = ["hazard", "path", "replan", "clear", "free", "cams", "grid"];   // what the planner made of it, and context
+let srcPending = null;          // {src, t}: what was just clicked, until HQ reports it (or 5 s)
+function sourcesCard(S) {
+  const ps = S.plan_sources; if (!ps) return "";
+  if (srcPending && (SOURCES.every(([k]) => !(k in srcPending.src) || ps[k] === srcPending.src[k]) || Date.now() - srcPending.t > 5000)) srcPending = null;
+  const v = k => srcPending && k in srcPending.src ? srcPending.src[k] : !!ps[k];
+  return `<div class="card"><h3>Planner sources <span class="sub">what the plan avoids</span></h3>
+    <div class="srcs">${SOURCES.map(([k, lbl, d]) => { const dis = k === "blankets" && !ps.can_blankets;
+      return `<label class="src-row${dis ? " dis" : ""}"><input type="checkbox" data-src="${k}" ${v(k) ? "checked" : ""} ${dis ? "disabled" : ""}>
+        <span><b>${esc(lbl)}</b><span class="muted">${esc(dis ? "start HQ with --blankets to use these" : d)}</span></span></label>`; }).join("")}</div>
+    <button class="btn" id="src-sync" title="Turn the 3D map's layers to exactly these sources plus what the planner made of them (collision chance, path, last change of plan, turning circle, space the robot proved empty); everything else off">Show only what the planner uses</button></div>`;
+}
+document.addEventListener("change", e => {
+  const b = e.target.closest?.("[data-src]"); if (!b) return;
+  srcPending = { src: { ...(srcPending?.src || {}), [b.dataset.src]: b.checked }, t: Date.now() };
+  fetch("/sources", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [b.dataset.src]: b.checked }) }).catch(() => {});
+});
+document.addEventListener("click", e => {
+  if (!e.target.closest?.("#src-sync")) return;
+  const ps = st.S?.plan_sources || {};
+  const want = new Set(PLANNER_ALWAYS);
+  for (const [k, , , layers] of SOURCES) if (srcPending?.src?.[k] ?? ps[k]) layers.forEach(l => want.add(l));
+  for (const l of MAP_LAYERS) setLayer("map", l.key, want.has(l.key));
+  applyLayers();
+});
 function sideMission(S) {
   const d = S.drive, r = S.robot, lc = S.livecal || {}, m = S.metrics || {}, sp = S.space;
   const dist = d?.goal && r ? Math.hypot(d.goal[0] - r.pos[0], d.goal[1] - r.pos[1]) : null;
@@ -1071,6 +1104,7 @@ function sideMission(S) {
     <div class="muted" style="margin-top:8px;font-size:12px">Click the floor in the map or a camera picture to send the robot there; right-click or <b>STOP</b> to stop.</div>
     ${camSwitch(lc)}
   </div>
+  ${sourcesCard(S)}
   ${planCard(S)}
   <div class="card"><h3>Accuracy <span class="sub">± one standard deviation</span></h3>
     <table class="kv">${accRows.map(([k, v, s]) => `<tr><td>${esc(k)}</td><td class="v">${esc(v)}${s ? `<span class="src">${esc(s)}</span>` : ""}</td></tr>`).join("")}</table>
@@ -1099,6 +1133,7 @@ function sideDev(S) {
   const L = S.link, th = S.threads || {}, lc = S.livecal || {}, cons = lc.scene?.consensus || {};
   const hz = S.hazard;
   return `
+  ${sourcesCard(S)}
   ${timingCard(S)}
   ${planCard(S)}
   ${techCard(S)}

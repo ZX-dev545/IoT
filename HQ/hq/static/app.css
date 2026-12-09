@@ -293,3 +293,13 @@ table.events tr.sel td { background: var(--accent-dim); }
 .lt-vals { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
 .lt-v { display: flex; flex-direction: column; min-width: 44px; }
 .lt-l { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); }
+
+/* ---------- planner sources ---------- */
+.srcs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.src-row { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.src-row input { margin-top: 3px; accent-color: var(--accent); }
+.src-row > span { display: flex; flex-direction: column; }
+.src-row .muted { font-size: 12px; }
+.src-row.dis { opacity: .5; cursor: default; }
+#side .btn { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+#side .btn:hover { border-color: var(--accent); }

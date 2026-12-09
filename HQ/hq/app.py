@@ -638,6 +638,10 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
 
     det = robot_detector(cfg)
     tcfg = cfg.get("tof", {})
+    # what the planner plans around (switchable in the dashboard, POST /sources): the cameras'
+    # corner-cluster obstacles, the blankets, the time-of-flight readings, and the guess for
+    # columns nothing has seen (off with blankets: their fog already stands for unseen space)
+    plan_src = dict(corners=True, blankets=bool(blankets), tof=True, unknown=not blankets)
     blanket_map = None
     if blankets:                # blankets fired from the robot on a background edge map (blankets.py)
         from .blankets import BlanketMap
@@ -726,7 +730,7 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
 
 def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx, free, server,
           seen_version, seen_epoch, settled, rec, period, auto=None, r_robot=0.15, robot_foot=None, windows=True,
-          tofmap=None, change_log=None, history=None, blanket_map=None, **_):
+          tofmap=None, change_log=None, history=None, blanket_map=None, plan_src=None, **_):
     if rec is not None:
         from .record import debug_overlay
     finished = False
@@ -886,6 +890,14 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
         # --- the 'cameras may move' switch, from the dashboard ---
         for d_ in server.take_posts("/cameras"):
             lc.set_may_move(d_["may_move"])
+        # --- which sources the planner uses, from the dashboard ---
+        if plan_src is None:
+            plan_src = dict(corners=True, blankets=blanket_map is not None, tof=True, unknown=blanket_map is None)
+        for d_ in server.take_posts("/sources"):
+            for k_, v_ in d_.items():
+                if k_ in plan_src and (k_ != "blankets" or blanket_map is not None):
+                    plan_src[k_] = bool(v_)
+            print("planner sources: " + (", ".join(k_ for k_, v_ in plan_src.items() if v_) or "none"))
 
         # --- goals clicked in the viewer (applied here, on the loop's thread) ---
         for g in server.take_posts("/goal") + [_clicks.pop(0) for _ in list(_clicks)]:
@@ -958,7 +970,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 s_["n"] = len(P)
             with span("space: free / fog / unseen columns"):
                 sp = dyn.space(z_top=min(hi[2], 1.0), t=now)
-            if blanket_map is not None and blanket_map.ns is not None:
+            if blanket_map is not None and blanket_map.ns is not None and plan_src["blankets"]:
                 # blankets: plan on 2 cm columns (blankets.fine_space): at 5 cm the gaps closed
                 from .blankets import fine_space
                 sp = fine_space(sp)
@@ -1016,7 +1028,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 # by space proven empty (planner.object_hit); their footprints, not just their
                 # corner points: a box's middle is as solid as its corners
                 with span("obstacles as objects", n=len(meshes)):
-                    objs = planner_objects(meshes, Pc, prob_c, ps_c)
+                    objs = planner_objects(meshes, Pc, prob_c, ps_c) if plan_src["corners"] else []
                 if blanket_map is not None:
                     # blankets fired from where the robot is now (blankets.py): solid, fog, spikes
                     with span("blankets fired from the robot"):
@@ -1025,16 +1037,17 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                         except Exception as e:
                             b_objs, blanket_info = [], dict(status=f"blankets: {e!r}")
                             print(blanket_info["status"])
-                    objs = objs + b_objs
-                    if b_objs:
-                        # the blankets are the map now: their fog (even odds) is what nothing has
-                        # seen, and floor outside the cameras' pictures / the room blocks; so the
-                        # planner's own guess for the map's unknown columns is not added on top
-                        sp = dict(sp, unknown_prior=0.0)
+                    if plan_src["blankets"]:
+                        objs = objs + b_objs
+                if not plan_src["unknown"]:
+                    # the planner's guess for the map's unknown columns, off: with blankets their
+                    # fog (even odds) already stands for what nothing has seen, and floor outside
+                    # the cameras' pictures / the room blocks
+                    sp = dict(sp, unknown_prior=0.0)
                 # the time-of-flight sensor's readings, each one thing somewhere on its arc
                 # (tofmap.reading_objects): measured from the robot itself, so placed
                 # relative to it within the robot's position noise
-                rdg = tofmap.reading_objects()
+                rdg = tofmap.reading_objects() if plan_src["tof"] else []
                 Pp, prob, ps = np.zeros((0, 3)), np.zeros(0), np.zeros(0)
                 with span("hit chance per column"):
                     hazard = planner.hit_chance(sp, Pp, prob, ps, r_robot, objs, readings=rdg, foot=robot_foot)
@@ -1246,7 +1259,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                        timing=timing, timing_tree=tm.summary()),
             cam2d=cam2d, metrics=metrics, hazard=hz, link=link, threads=threads, clip=clip_s,
             mode=dict(replay=hasattr(streams[0], "done"), windows=bool(windows)),
-            blankets=blanket_info)
+            blankets=blanket_info,
+            plan_sources=dict(plan_src, can_blankets=blanket_map is not None))
         server.set_scene(**scene)
         if history is not None:
             _history_row(history, lc, cams, robot, changes, points, meshes, metrics, tof, plan, timing, dyn, clip_s)
