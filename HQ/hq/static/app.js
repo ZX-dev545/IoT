@@ -1109,7 +1109,7 @@ function blanketProgress(S) {
   } else if (b.loading) bar = `<div class="muted">Edge map done; loading…</div>`;
   else bar = `<div class="muted">${esc(b.status || "")}${b.frames != null && b.frames < 8 ? ` · ${b.frames}/8 frames` : ""}</div>`;
   const now = have ? `<div><b>Edge map ${b.edge_map}</b> · ${Math.round(b.map_age_s / 60)} min old · ${b.objects} objects · ${b.solid_l} L solid · ${b.fog_l} L fog · ${b.spikes} spikes</div>`
-    : `<div class="status-line warn">Mapping: no blankets yet. Driving starts once blankets are in.</div>`;
+    : `<div class="status-line warn">Mapping: blankets not yet available. Driving starts after the first edge map.</div>`;
   return `<div class="blanket-prog">${now}${bar}</div>`;
 }
 let srcPending = null;          // {src, t}: what was just clicked, until HQ reports it (or 5 s)

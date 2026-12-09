@@ -1110,7 +1110,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 mapping = blanket_map is not None and plan_src["blankets"] and blanket_map.ns is None
                 if mapping:
                     auto.status = ("mapping: waiting for the first blankets; goal kept, driving starts "
-                                   "once blankets are in" if auto.goal is not None else
+                                   "after the first edge map" if auto.goal is not None else
                                    "mapping: waiting for the first blankets before driving")
                 else:
                     with span("choose and send a burst"):
