@@ -30,6 +30,7 @@ from scipy.spatial import Delaunay
 from scipy.spatial import cKDTree
 
 ANGLE = float(os.environ.get("ANGLE", 45))
+TRAIL = os.environ.get("TRAIL", "fog")   # the stream behind each object counts as fog ("solid": old rule, it blocked most paths)
 TOUCH = 4.5          # px in cam1: an edge end within one blur reach of another edge is joined, not free
 STEP, FAR = 0.01, 10.0
 CFG = json.load(open(HQ + "/config.json"))
@@ -106,6 +107,13 @@ def classify(O3):
                 if not along[k]: break
                 seg[k] = "spike"
         lab.append(["robot" if r else s for s, r in zip(seg, rob)])
+    # a whole object with at least half its edge points inside the robot's box is the robot (its own
+    # outline pokes a little past the box margin, and must not count as something beside it)
+    for o in set(OBJ):
+        ids = np.nonzero(OBJ == o)[0]
+        Q = np.concatenate([dense(P3[i], STEP) for i in ids])
+        if in_robot(Q, O3[:2], YAW_NOW).mean() >= 0.5:
+            for i in ids: lab[i] = ["robot"] * len(lab[i])
     return lab
 
 
@@ -144,7 +152,13 @@ def blankets(O2, yaw):
         key = (int(o), P.tobytes())
         if key not in CAM_H: CAM_H[key] = hidden(P, CAMS[0].centre) ^ hidden(P, CAMS[1].centre) ^ above
         HC = CAM_H[key]
-        solid = HC ^ hidden(P, O3); fog = HC - solid
+        if TRAIL == "fog":
+            # the stream behind the object is hidden from the robot's blanket, which is no
+            # observation: only what the blanket wraps (the hull of the wrapping edges) is solid
+            core = m3d.Manifold.hull_points(P)
+            solid = HC ^ core; fog = HC - solid
+        else:
+            solid = HC ^ hidden(P, O3); fog = HC - solid
         if HC.volume() < 1e-6: continue
         (sv, sf), (fv, ff) = mesh(solid), mesh(fog)
         objs.append(dict(o=int(o), top=float(P[:, 2].max()), solid=round(solid.volume() * 1e3, 3), fog=round(fog.volume() * 1e3, 3),
