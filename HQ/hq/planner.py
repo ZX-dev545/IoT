@@ -255,13 +255,16 @@ class Footprint:
 
     def kernel(self, cell, k):
         """uint8 (2r+1, 2r+1): the offsets (rows x, columns y, centre = the reference
-        point's column) whose column centres shape k covers."""
+        point's column) of the columns shape k reaches into at all: within half a cell's
+        diagonal of the shape. An obstacle is filed under its column but may be anywhere in
+        it; counting only columns whose centre the shape covers let the body run up to 1.5 cm
+        into a box (9 Dec 17:44 run: routes clipping blanket solids by under 1.5 cm)."""
         key = (cell, k)
         if key not in self._k:
-            r = int(np.ceil(self.r_max / cell))
+            r = int(np.ceil((self.r_max + cell) / cell))
             d = np.arange(-r, r + 1) * cell
             DX, DY = np.meshgrid(d, d, indexing="ij")
-            self._k[key] = (self.dist(DX, DY, k) <= 1e-9).astype(np.uint8)
+            self._k[key] = (self.dist(DX, DY, k) <= cell / np.sqrt(2) + 1e-9).astype(np.uint8)
         return self._k[key]
 
 
