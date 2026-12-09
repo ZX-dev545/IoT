@@ -958,6 +958,10 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 s_["n"] = len(P)
             with span("space: free / fog / unseen columns"):
                 sp = dyn.space(z_top=min(hi[2], 1.0), t=now)
+            if blanket_map is not None and blanket_map.ns is not None:
+                # blankets: plan on 2 cm columns (blankets.fine_space): at 5 cm the gaps closed
+                from .blankets import fine_space
+                sp = fine_space(sp)
             lap("map: obstacles + space")
             # --- the chance of touching something, for the robot centred on each floor column
             # (planner.hit_chance), whenever the robot is seen: the dashboard shows it, and the

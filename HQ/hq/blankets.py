@@ -30,6 +30,20 @@ REFIRE_M, REFIRE_RAD = 0.10, np.radians(20)
 STILL_M = 0.01                                  # the robot counts as still if it moved less than this
 STEP = 0.02                                     # footprint sample spacing (m)
 P_SOLID, P_FOG = 1.0, 0.5
+FINE_CELL = 0.02        # planner grid with blankets: at 5 cm the gaps the robot really fits through
+                        # closed (live, 9 Dec: even the goal read as occupied); 2-3 cm found the path
+
+
+def fine_space(sp, cell=FINE_CELL):
+    """The map's space (dynamic_obstacles.space, 5 cm columns) resampled onto a finer grid over the
+    same area (each fine column takes the coarse column its centre falls in)."""
+    lo, c0 = np.asarray(sp["lo"], float), sp["cell"]
+    nx, ny = int(np.ceil(sp["nx"] * c0 / cell)), int(np.ceil(sp["ny"] * c0 / cell))
+    i = np.minimum(((np.arange(nx) + .5) * cell / c0).astype(int), sp["nx"] - 1)
+    j = np.minimum(((np.arange(ny) + .5) * cell / c0).astype(int), sp["ny"] - 1)
+    pick = lambda a: np.asarray(a).reshape(sp["nx"], sp["ny"])[np.ix_(i, j)]
+    return dict(sp, cell=cell, nx=nx, ny=ny, nz=int(round(sp["nz"] * c0 / cell)),
+                unknown_h=pick(sp["unknown_h"]), unseen=pick(sp["unseen"]), src=pick(sp["src"]))
 
 
 class BlanketMap:
@@ -186,11 +200,14 @@ class BlanketMap:
         self.sticky = self._segs(g, sorted(g["SPIKES_SEEN"]))
         out, solid_l, fog_l = [], 0.0, 0.0
         for o in objs:
-            sd = float(np.median([np.median(g["E"][i]["zsd"]) for i in np.nonzero(g["OBJ"] == o["o"])[0]]))
+            # sigma 0: the blanket already carries what is unsure as fog, and the edges' own spread
+            # (median 1.3 cm) is under one 2 cm cell. With each object's height spread as a rigid
+            # shift, the planner tried every shift with the robot's footprint drawn round it: 85 000
+            # drawings, 30 s a tick (live, 9 Dec); 0.8 s without.
             for key, p in (("s", P_SOLID), ("f", P_FOG)):
                 xy, h = self._footprint(g, o[key + "v"], o[key + "f"])
                 if len(xy):
-                    out.append(dict(xy=xy, h=h, p=p, sigma=sd, kind="solid" if key == "s" else "fog", o=o["o"]))
+                    out.append(dict(xy=xy, h=h, p=p, sigma=0.0, kind="solid" if key == "s" else "fog", o=o["o"]))
             solid_l += o["solid"]; fog_l += o["fog"]
         n_spike = 0
         for l in lines:
