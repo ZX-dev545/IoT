@@ -205,7 +205,7 @@ def one_side(P, C):
 
 
 def by_direction(P, C):
-    """A group of edges the robot stands among (one chain can run past it: box 2, the jar, the
+    """(Indices into P.) A group of edges the robot stands among (one chain can run past it: box 2, the jar, the
     skirting line and the clutter behind the robot were one chain, 9 Dec) is cut into pieces by
     direction from the robot, each on one side of it, so each piece's blanket (the hull of its
     wrapping edges) stays in front of the robot instead of the whole group being dropped. Cuts go
@@ -219,7 +219,7 @@ def by_direction(P, C):
     while todo:
         i, j = todo.pop()
         if j - i < 4: continue
-        if one_side(P[o[i:j]], C): out.append(P[o[i:j]]); continue
+        if one_side(P[o[i:j]], C): out.append(o[i:j]); continue
         k = i + 1 + int(np.argmax(np.diff(b[i:j])))          # widest gap inside this piece
         todo += [(i, k), (k, j)]
     return out
@@ -237,38 +237,80 @@ def blankets(O2, yaw):
     lab = classify(O3)
     lines, objs = [], []
     for o in sorted(set(OBJ)):
-        pts = []
+        pts, run = [], 0
         for i in np.nonzero(OBJ == o)[0]:
             P = P3[i]
+            run += 1
             for k, s in enumerate(lab[i]):
                 lines.append(dict(p=P[k:k + 2].round(4).tolist(), k=s, o=int(o)))
-                if s == "wrap": pts.append(dense(P[k:k + 2], STEP))
+                if s == "wrap":
+                    d = dense(P[k:k + 2], STEP); pts.append((d, np.full(len(d), run)))
+                else:
+                    run += 1                       # a spike or the robot breaks the run
         if not pts: continue
-        P = np.unique(np.concatenate(pts).round(4), axis=0)
+        P, ix = np.unique(np.concatenate([d for d, _ in pts]).round(4), axis=0, return_index=True)
+        R = np.concatenate([r for _, r in pts])[ix]
         if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
         # points over the robot itself (within its half-diagonal, at any height) are not in front of it,
         # so they cannot shape a blanket fired from it (e.g. a stray 1 cm piece of box 2's group, 22 cm
         # up and 5 cm from the robot at one stop, made the group surround the robot and vanish)
-        P = P[np.linalg.norm(P[:, :2] - O3[:2], axis=1) > np.hypot(*BODY[:2]) / 2]
+        keep = np.linalg.norm(P[:, :2] - O3[:2], axis=1) > np.hypot(*BODY[:2]) / 2
+        P, R = P[keep], R[keep]
         if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
-        pieces = [P] if one_side(P, O3) else by_direction(P, O3)
+        pieces = [np.arange(len(P))] if one_side(P, O3) else by_direction(P, O3)
         if len(pieces) > 1:
             print(f"  object {o}: runs past the robot at ({O3[0]:+.2f}, {O3[1]:+.2f}); cut into {len(pieces)} pieces by direction")
-        for P in pieces:
-            if len(P) < 4 or np.linalg.matrix_rank(P - P.mean(0), tol=1e-3) < 2: continue
-            fire(o, P, O3, objs)
+        for ix in pieces:
+            Q = P[ix]
+            if len(Q) < 4 or np.linalg.matrix_rank(Q - Q.mean(0), tol=1e-3) < 2: continue
+            fire(o, Q, R[ix], O3, objs)
     return lines, objs
 
 
-def fire(o, P, O3, objs):
-    """The blanket over one group of wrapping-edge points P (all on one side of the robot)."""
-    key = (int(o), P.tobytes())
-    if key not in CAM_H: CAM_H[key] = hidden(P, CAMS[0].centre) ^ hidden(P, CAMS[1].centre) ^ above
+# Edge positions are unsure by about their own height spread (median sd); edges at floor height
+# (within 2 sd of it) say where the floor is, not where something stands.
+SD_E = float(np.median(SD)); FLOOR_H = 2 * SD_E
+_JIT = np.array([[dx, dy, dz] for dx in (-SD_E, SD_E) for dy in (-SD_E, SD_E) for dz in (-SD_E, SD_E)])
+
+
+def fat(Q):
+    """Q's points, each grown to a small box of its position spread: a straight run still has a volume."""
+    return (Q[:, None, :] + _JIT[None]).reshape(-1, 3)
+
+
+def runs_of(P, R):
+    return [P[R == r] for r in np.unique(R)]
+
+
+def fire(o, P, R, O3, objs):
+    """The blanket over one group of wrapping-edge points P (all on one side of the robot), R: which
+    run of edge each point is on (a stretch of one chain between spikes).
+
+    Before 9 Dec (18:40 run) the solid was the convex hull of the whole group and the cameras' hidden
+    region the hull's shadows. A group is whatever touches: box 1, box 2 and the edges joining them
+    were one group 1.0 x 0.5 m across, and its hull filled the floor between them, gaps the robot fits
+    through included (41.5 L of the 50 L of solid; 76% of the room floor blocked). Now each run stands
+    for itself: what is hidden from a camera is the union of each run's shadow, and solid is the union
+    of the columns under each raised run (its points with their floor projections): a box's top
+    outline still stands for the box, and nothing fills the space between two runs unless both
+    cameras' views of it are blocked."""
+    runs = runs_of(P, R)
+    key = (int(o), P.tobytes(), R.tobytes())
+    if key not in CAM_H:
+        hid = []
+        for C in (CAMS[0].centre, CAMS[1].centre):
+            hid.append(m3d.Manifold.batch_boolean([hidden(fat(Q), C) for Q in runs], m3d.OpType.Add))
+        CAM_H[key] = hid[0] ^ hid[1] ^ above
     HC = CAM_H[key]
     if TRAIL == "fog":
         # the stream behind the object is hidden from the robot's blanket, which is no
-        # observation: only what the blanket wraps (the hull of the wrapping edges) is solid
-        core = m3d.Manifold.hull_points(P)
+        # observation: only what the blanket wraps (the columns under the wrapping edges) is solid
+        cols = []
+        for Q in runs:
+            Qr = Q[Q[:, 2] > FLOOR_H]
+            if len(Qr):
+                cols.append(m3d.Manifold.hull_points(fat(np.vstack([Qr, Qr * [1, 1, 0]]))))
+        core = m3d.Manifold.batch_boolean(cols, m3d.OpType.Add) if cols else m3d.Manifold()
         solid = HC ^ core; fog = HC - solid
     else:
         solid = HC ^ hidden(P, O3); fog = HC - solid
