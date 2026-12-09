@@ -156,10 +156,14 @@ function legendHTML(kind) {
 // What became of one method in one fit. Each method starts from the one before it (poses,
 // then pairs, then SIFT, then direct), so a method that worked and was then improved on is
 // still part of the mapping the map used.
+function notRun(k) {
+  const amb = Object.values(st.S?.livecal?.scene?.consensus || {}).some(c => c.ambiguous);
+  return k === "pairs" ? (amb ? "skipped: corner matches ambiguous" : "skipped: no corner matches yet") : "not run";
+}
 function fitStatus(e, k) {
   const m = e.f[k], kept = e.f.kept;
   if (kept === k) return { s: "used for the map", cls: "ok" };
-  if (!m) return { s: "not run" };
+  if (!m) return { s: notRun(k) };
   if (m.res == null && !m.used) return { s: "failed" };
   const order = METHODS.map(x => x[0]);
   if ((k === "pose" || m.used) && order.indexOf(kept) > order.indexOf(k))
@@ -701,7 +705,7 @@ function drawFloorFit(g, F, name, cs) {
   const e = floorFitOf(name), k = L.key === "ff_kept" ? e?.f.kept : L.key.slice(3), m = e && e.f[k];
   let note;
   if (!e) note = "not fitted yet";
-  else if (!m || (m.res == null && !m.used)) note = !m ? "not run" : k === "sift" ? `failed: ${m.inliers} matches agreed, 25 needed` : `failed${m.why ? `: ${m.why}` : ""}`;
+  else if (!m || (m.res == null && !m.used)) note = !m ? notRun(k) : k === "sift" ? `failed: ${m.inliers} matches agreed, 25 needed` : `failed${m.why ? `: ${m.why}` : ""}`;
   else {
     const url = `/img/floorfit_${name}_${k}.png?v=${e.f.t_img}`;
     if (cs.ffUrl !== url) { cs.ffUrl = url; cs.ffImg = null; const im = new Image(); im.onload = () => { if (cs.ffUrl === url) { cs.ffImg = im; drawCam(name); } }; im.src = url; }
@@ -806,7 +810,7 @@ const TECHS = [
     tables: S => [fitPictures(), fitContribution(),
       evTable("Every fit", ["floor"], [["cameras", e => esc((e.f.cams || []).join(" → "))],
       ["poses only", e => fres(e.f.pose)],
-      ["RANSAC on matched pairs", e => e.f.pairs ? fres(e.f.pairs, e.f.pairs.used === false && e.f.pairs.why ? esc(e.f.pairs.why) : `${e.f.pairs.inliers} of ${e.f.pairs.offered}`) : na()],
+      ["RANSAC on matched pairs", e => e.f.pairs ? fres(e.f.pairs, e.f.pairs.used === false && e.f.pairs.why ? esc(e.f.pairs.why) : `${e.f.pairs.inliers} of ${e.f.pairs.offered}`) : `<span class="faint">${notRun("pairs")}</span>`],
       ["SIFT + RANSAC on floor texture", e => e.f.sift ? fres(e.f.sift, `${e.f.sift.inliers} inliers`) : na()],
       ["direct alignment (ECC), judged on the sheet", e => e.f.direct ? fres(e.f.direct, `${e.f.direct.med0 != null ? `sheet ${e.f.direct.med0} → ${e.f.direct.med ?? "–"}` : ""}${e.f.direct.used ? `, moved ${e.f.direct.moved_px} px` : e.f.direct.why ? `, ${esc(e.f.direct.why)}` : ""}`) : na()],
       ["kept", e => `<b>${e.f.final_res ?? "–"}</b>`]], 4)],
@@ -840,7 +844,7 @@ function fitPictures() {
     return `<div class="sub-h">Latest fit, ${esc(dir)} <span class="faint">${new Date(e.t * 1000).toLocaleTimeString()}</span></div>
     <div class="tscroll"><table class="events"><tr><th>method</th><th>disagreement</th><th>floor</th><th>standing</th><th>fit</th><th>map</th><th></th></tr>
     ${METHODS.map(([k, name, d]) => { const m = e.f[k], kept = e.f.kept === k, failed = !m || (m.res == null && !m.used);
-      const fitTxt = !m ? "not run" : k === "pairs" ? (failed && m.why ? esc(m.why) : `${m.inliers} of ${m.offered} inliers`) : k === "sift" ? `${m.inliers} inlier${m.inliers === 1 ? "" : "s"}${failed ? ", 25 needed" : ""}` : k === "direct" ? `sheet ${m.med0 ?? "–"} → ${m.med ?? "–"}, moved ${m.moved_px ?? "–"} px` : "";
+      const fitTxt = !m ? notRun(k) : k === "pairs" ? (failed && m.why ? esc(m.why) : `${m.inliers} of ${m.offered} inliers`) : k === "sift" ? `${m.inliers} inlier${m.inliers === 1 ? "" : "s"}${failed ? ", 25 needed" : ""}` : k === "direct" ? `sheet ${m.med0 ?? "–"} → ${m.med ?? "–"}, moved ${m.moved_px ?? "–"} px` : "";
       const fs = fitStatus(e, k), status = fs.cls === "ok" ? '<span class="tag ok">used for the map</span>' : `<span class="faint">${esc(fs.s)}</span>`;
       return `<tr title="${esc(d)}"><td>${esc(name)}</td><td class="num">${failed ? "–" : m.res?.toFixed(3) ?? "–"}</td><td class="num">${failed ? "–" : pct(m.floor)}</td><td class="num">${failed ? "–" : pct(m.standing)}</td>
         <td class="num faint">${m ? fitTxt : ""}</td><td>${status}</td><td>${failed || !to ? "" : `<button class="mini" data-fitlayer="${k}" title="Show floor and standing cells from this method on the map and camera views">${layerOn("map", `ff_${k}`) && layerOn("cam", `ff_${k}`) ? "hide" : "show"}</button>`}</td></tr>`; }).join("")}</table></div>`; }).join("");
@@ -1001,7 +1005,7 @@ function timingNode(c, path, depth, maxv) {
   const cell = (lbl, v, tip) => `<div class="lt-v"${tip ? ` title="${esc(tip)}"` : ""}><span class="lt-l">${lbl}</span><span class="num">${v}</span></div>`;
   const head = `<div class="lt-name"${kids.length ? ` data-fold="${esc(key)}"` : ""} title="${c.calls != null ? `${c.calls} call${c.calls === 1 ? "" : "s"} this tick` : ""}">${esc(c.name)}${kids.length ? ` <span class="faint">(${kids.length})</span>` : ""}</div>
     <div class="lt-bar"><span class="bar"><span style="width:${100 * Math.min(1, c.med / maxv)}%"></span><span class="p90" style="width:${100 * Math.max(0, Math.min(1, c.p90 / maxv) - Math.min(1, c.med / maxv))}%"></span></span></div>
-    <div class="lt-vals">${cell("now", fms(c.last))}${cell("median", fms(c.med))}${cell("p90", fms(c.p90))}${cell("of tick", pctS(c.share), "median share of the median tick")}${cell("of swing", pctS(c.var_share), "share of tick-to-tick variation explained: cov(method, tick) / var(tick)")}${c.per_n ? cell("per work", perN(c), "fitted ms per item of work (corners, points, cells, nodes)") : ""}</div>`;
+    <div class="lt-vals">${cell("now", fms(c.last))}${cell("median", fms(c.med))}${cell("p90", fms(c.p90))}${cell("of tick", pctS(c.share), "median share of the median tick")}${cell("of variance", pctS(c.var_share), "share of the variance in tick time from this subroutine: cov(subroutine, tick) / var(tick)")}${c.per_n ? cell("per work", perN(c), "fitted ms per item of work (corners, points, cells, nodes)") : ""}</div>`;
   return `<div class="lt-node lt-d${Math.min(depth, 3)}">${head}${kids.length ? `<div class="lt-kids">${kids.map((k, i) => timingNode(k, `${path}/${k.name}`, depth + 1, maxv)).join("")}</div>` : ""}</div>`;
 }
 function timingCard(S) {
@@ -1010,7 +1014,7 @@ function timingCard(S) {
   const maxv = Math.max(...T.stages.map(s => s.p90), 1);
   const top = [...T.stages].sort((a, b) => (b.var_share ?? 0) - (a.var_share ?? 0))[0];
   return `<div class="card"><h3>Loop timing <span class="sub">${fms(T.tick.med)} ms median, p90 ${fms(T.tick.p90)} ms, ${T.ticks} ticks</span></h3>
-    ${top?.var_share != null ? `<div class="muted small" style="margin-bottom:6px">Slowest to vary: <b>${esc(top.name)}</b> (${pctS(top.var_share)} of swing)</div>` : ""}
+    ${top?.var_share != null ? `<div class="muted small" style="margin-bottom:6px">Largest source of tick-time variance: <b>${esc(top.name)}</b> (${pctS(top.var_share)})</div>` : ""}
     <div class="lt-tree">${T.stages.map(st_ => timingNode(st_, st_.name, 0, maxv)).join("")}</div></div>`;
 }
 
