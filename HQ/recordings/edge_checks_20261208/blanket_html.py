@@ -4,7 +4,7 @@ Usage: python blanket_html.py   (in this folder) -> blanket_300_3d.html"""
 import json
 B = json.load(open("blanket_300.json")); C = json.load(open("chain_edges_300.json"))
 r3 = lambda V: [[round(x, 3) for x in q] for q in V]
-d = dict(cams=C["cams"], edges=[e["p"] for e in C["edges"]],
+d = dict(cams=C["cams"], edges=[e["p"] for e in C["edges"]], spikes=[q["p"][::2] + [q["p"][-1]] for q in B["spikes"]],
          objs=[dict(ch=o["chains"], top=round(o["zmax"], 3), sd=round(o["sd"], 3), solid=round(o["solid"] * 1e3, 2), fog=round(o["fogv"] * 1e3, 2),
                     sv=r3(o["sv"]), sf=o["sf"], fv=r3(o["fv"]), ff=o["ff"]) for o in B["objects"] if o["vol"] > 1e-5])
 html = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tick 300: blankets from both cameras</title>
@@ -15,7 +15,8 @@ html = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tick 300: bla
 #legend{padding:6px 12px;font-size:12px;color:#555}</style></head><body>
 <div id="bar"><label><input id="so" type="checkbox" checked> solid (hidden from both cameras, inside a closed outline)</label>
 <label><input id="fo" type="checkbox" checked> fog (hidden from both, but only bridged by the taut blanket)</label>
-<label><input id="ed" type="checkbox" checked> edges</label></div>
+<label><input id="sp" type="checkbox" checked> spikes (red: edges with no face attached; they poke through the blanket)</label>
+<label><input id="ed" type="checkbox"> all edges</label></div>
 <div id="wrap"><canvas id="c"></canvas><div id="tip"></div></div>
 <div id="legend">Each object has its own colour. Drag to turn, wheel to zoom, hover an object for its numbers. Grid: 50 cm. Grey squares: cameras.</div>
 <script>
@@ -38,6 +39,7 @@ function draw(){const r=window.devicePixelRatio||1;cv.width=cv.clientWidth*r;cv.
  tris.sort((p,q)=>q[0]-p[0]);
  for(const [_,a,b,c,o,al] of tris){ctx.globalAlpha=Math.min(al,.9);ctx.fillStyle=o.col;ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.lineTo(c[0],c[1]);ctx.closePath();ctx.fill();}
  ctx.globalAlpha=1;
+ if(document.getElementById('sp').checked){ctx.strokeStyle='#d62728';ctx.lineWidth=2*r;for(const P of D.spikes){ctx.beginPath();P.forEach((q,i)=>{const p=proj(...q);i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])});ctx.stroke();}}
  if(document.getElementById('ed').checked){ctx.strokeStyle='#222';ctx.lineWidth=1.3*r;for(const P of D.edges){ctx.beginPath();P.forEach((q,i)=>{const p=proj(...q);i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])});ctx.stroke();}}}
 cv.onmousedown=e=>{drag=[e.clientX,e.clientY,yaw,pitch];cv.style.cursor='grabbing'};window.onmouseup=()=>{drag=null;cv.style.cursor='grab'};
 cv.onmousemove=e=>{if(drag){yaw=drag[2]+(e.clientX-drag[0])*0.01;pitch=Math.max(0,Math.min(1.57,drag[3]+(e.clientY-drag[1])*0.01));draw();return;}
@@ -46,6 +48,6 @@ cv.onmousemove=e=>{if(drag){yaw=drag[2]+(e.clientX-drag[0])*0.01;pitch=Math.max(
  if(o){tip.style.display='block';tip.style.left=(x+12)+'px';tip.style.top=(y+8)+'px';
   tip.textContent=`chains ${o.ch.join(', ')}: top ${Math.round(o.top*100)} cm (edge heights ± ${(o.sd*100).toFixed(1)} cm, median 1 sd); solid ${o.solid} L, fog ${o.fog} L`;}else tip.style.display='none';};
 cv.onmouseleave=()=>{tip.style.display='none';hov=null;draw()};cv.onwheel=e=>{e.preventDefault();zoom*=Math.exp(-e.deltaY*0.001);draw()};
-for(const id of['so','fo','ed'])document.getElementById(id).oninput=draw;window.onresize=draw;draw();
+for(const id of['so','fo','sp','ed'])document.getElementById(id).oninput=draw;window.onresize=draw;draw();
 </script></body></html>"""
 open("blanket_300_3d.html", "w", encoding="utf-8").write(html.replace("__DATA__", json.dumps(d, separators=(",", ":"))))
