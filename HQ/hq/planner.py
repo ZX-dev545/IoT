@@ -451,10 +451,24 @@ def hit_chance(sp, P, prob, psig, r_robot, objects=(), fl=None, readings=(), foo
         if len(objects):
             if fl is None:
                 fl = free_low(sp)
+            # Fog (an object with "fog": the method that predicts it, at even odds: nothing has
+            # seen whether that space is empty) is not independent evidence: two methods both
+            # saying "unseen" about the same floor say it once. Each method's fog at a column is
+            # its largest there; the methods that predict fog at a column are averaged. Multiplied
+            # as independent, two 50% fogs made 75% and blocked (30% of the room floor, 9 Dec).
+            fog_by = {}
             for o in objects:
                 Hm, o["p_clipped"] = object_hit(sp, o, foot, fl)
                 o["hit"] = Hm                            # for the re-plan record (PlanLog)
-                clear_obj *= 1.0 - Hm
+                m = o.get("fog")
+                if m:
+                    fog_by[m] = Hm if m not in fog_by else np.maximum(fog_by[m], Hm)
+                else:
+                    clear_obj *= 1.0 - Hm
+            if fog_by:
+                F = np.stack(list(fog_by.values()))
+                n = (F > 0).sum(0)
+                clear_obj *= 1.0 - F.sum(0) / np.maximum(n, 1)
     clear = clear_tof * clear_obj
     # each source's own chance, so a re-plan can say which one changed (PlanLog)
     parts = dict(tof=1.0 - clear_tof, objects=1.0 - clear_obj,

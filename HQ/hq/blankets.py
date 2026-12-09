@@ -61,7 +61,6 @@ class BlanketMap:
         self.last_job_s = None
         self.ns, self.version, self.map_t, self.loading = None, 0, None, False
         self.cache = None
-        self.stood = []                  # floor the robot has stood on this run: its body's corners per pose
         self.sticky = np.zeros((0, 6))         # (midpoint, unit direction) of sticky spike segments
         self.status = "waiting for both cameras' poses and frames"
         self.lock = threading.Lock()
@@ -201,11 +200,11 @@ class BlanketMap:
 
     # ---------- blankets from where the robot is ----------
     def outside(self, g, sp):
-        """A blocking object over the floor columns of the planner's grid that are outside either
-        camera's picture, or outside the outline of floor-height edges (skirting bottom, door
-        threshold, the bed's floor line: floor the cameras matched as floor). The floor plane carries
-        on past walls and under the bed, whose faces have no edges, so there it would look open."""
-        key = (self.version, tuple(np.round(sp["lo"][:2], 3)), sp["nx"], sp["ny"], sp["cell"], len(self.stood))
+        """Planner objects over the floor columns of the planner's grid: blocking where outside either
+        camera's picture; fog (even odds) where outside the outline of floor-height edges (skirting
+        bottom, door threshold, the bed's floor line). The floor plane carries on past walls and under
+        the bed, whose faces have no edges, so nothing shows whether that floor is there."""
+        key = (self.version, tuple(np.round(sp["lo"][:2], 3)), sp["nx"], sp["ny"], sp["cell"])
         if getattr(self, "_out_key", None) == key:
             return self._out
         nx, ny, cell, lo = sp["nx"], sp["ny"], sp["cell"], np.asarray(sp["lo"], float)
@@ -217,33 +216,23 @@ class BlanketMap:
             ok &= (z > 0) & (uv[:, 0] >= 0) & (uv[:, 0] < 800) & (uv[:, 1] >= 0) & (uv[:, 1] < 600)
         fl = np.concatenate([g["dense"](P, 0.02) for P in g["P3"]] or [np.zeros((0, 3))])
         fl = fl[fl[:, 2] <= 0.02][:, :2]
-        # floor the robot has stood on is floor, whatever edges were seen: the floor-height edges
-        # stopped short of the camera side of the room (clutter there, no clean floor lines), and
-        # the robot parked there was "outside the room", blocked, with nowhere to go (9 Dec, 18:40 run)
-        fl = np.concatenate([fl] + [np.asarray(c, float) for c in self.stood]) if self.stood else fl
+        room = np.ones(len(X), bool)
         if len(fl) >= 3:
             hull = cv2.convexHull(fl.astype(np.float32)).reshape(-1, 2)
             mask = np.zeros((ny, nx), np.uint8)       # cell centres inside the outline
             cv2.fillPoly(mask, [np.round(((hull - lo[:2]) / cell - 0.5) * 16).astype(np.int32)], 1, shift=4)
-            ok &= mask.T.ravel().astype(bool)
-        xy = X[~ok, :2]
-        self._out = [dict(xy=xy, h=self.band[1], p=1.0, sigma=0.0, kind="outside", o=-1)] if len(xy) else []
+            room = mask.T.ravel().astype(bool)
+        # Outside a camera's picture: blocked, as no camera could see the robot there to steer it.
+        # Outside the outline of floor-height edges: fog. Nothing was seen there, floor or wall;
+        # the outline is only where floor lines happened to be found (it stopped short of the
+        # camera side of the room and boxed the robot in, 9 Dec 18:40 run), so it is no evidence
+        # of a wall. Solid until 9 Dec.
+        self._out = [dict(xy=xy, h=self.band[1], p=p, sigma=0.0, kind=k, o=-1, **f)
+                     for xy, p, k, f in ((X[~ok, :2], 1.0, "outside", {}),
+                                         (X[ok & ~room, :2], P_FOG, "outside_room", {"fog": "room outline"}))
+                     if len(xy)]
         self._out_key = key
         return self._out
-
-    def _stood(self, g, robot):
-        """Note the floor under the robot's body at this pose (and at the edge map's), once it has
-        moved a cell's width from the last pose noted."""
-        poses = [(np.asarray((robot.get("centre") or robot["pos"])[:2], float), float(robot["yaw"]))]
-        rb = g.get("RB") or {}
-        if not self.stood and rb.get("centre") is not None:
-            poses.insert(0, (np.asarray(rb["centre"][:2], float), float(rb.get("yaw", 0.0))))
-        L, W = float(g["BODY"][0]) / 2, float(g["BODY"][1]) / 2
-        for O, yaw in poses:
-            if self.stood and np.linalg.norm(np.mean(self.stood[-1], 0) - O) < 0.02:
-                continue
-            c, s_ = np.cos(yaw), np.sin(yaw)
-            self.stood.append([[O[0] + a * c - b * s_, O[1] + a * s_ + b * c] for a, b in ((L, W), (L, -W), (-L, -W), (-L, W))])
 
     def job(self):
         """Progress for the dashboard: seconds the edge map has been running (None if idle),
@@ -259,7 +248,6 @@ class BlanketMap:
             g, version = self.ns, self.version
         if g is None or robot is None:
             return [], dict(status=self.status, **self.job())
-        self._stood(g, robot)
         out_obj = [] if sp is None else self.outside(g, sp)
         O2 = np.asarray((robot["centre"] if "centre" in robot else robot["pos"])[:2], float)
         yaw = float(robot["yaw"])
@@ -287,7 +275,7 @@ class BlanketMap:
                     print(f"blankets: object {o['o']} {kind}: {e!r}; skipped")
                     continue
                 if len(xy):
-                    out.append(dict(xy=xy, h=h, p=p, sigma=0.0, kind=kind, o=o["o"]))
+                    out.append(dict(xy=xy, h=h, p=p, sigma=0.0, kind=kind, o=o["o"], **({"fog": "blankets"} if p < 1 else {})))
             solid_l += o["solid"]; fog_l += o["fog"]
         n_spike = 0
         for l in lines:
@@ -295,7 +283,8 @@ class BlanketMap:
             if l["k"] == "spike" and P[:, 2].max() >= self.band[0] and P[:, 2].min() <= self.band[1]:
                 n_spike += 1
                 out.append(dict(xy=g["dense"](P, STEP / 2)[:, :2], h=float(min(P[:, 2].max(), self.band[1])),
-                                p=P_SOLID if P[:, 2].max() >= self.sure_h else P_FOG, sigma=0.0, kind="spike", o=l["o"]))
+                                p=P_SOLID if P[:, 2].max() >= self.sure_h else P_FOG, sigma=0.0, kind="spike", o=l["o"],
+                                **({} if P[:, 2].max() >= self.sure_h else {"fog": "blankets"})))
         summary = dict(edge_map=version, map_age_s=round(time.time() - self.map_t, 0), objects=len(objs),
                        solid_l=round(solid_l, 1), fog_l=round(fog_l, 1), spikes=n_spike,
                        fire_ms=round(1000 * (time.time() - t0)),
