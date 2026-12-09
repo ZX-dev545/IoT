@@ -396,6 +396,10 @@ def hit_chance(sp, P, prob, psig, r_robot, objects=(), fl=None, readings=(), foo
             if 0 <= i < nx and 0 <= j < ny:
                 occ.add((i, j))
     prior = (len(occ) + 1) / (len(occ) + n_free + 2)
+    if sp.get("unknown_prior") is not None:
+        # set by the caller when another model already carries what nothing has seen (blankets.py:
+        # fog objects at even odds, floor outside the cameras' pictures as a blocking object)
+        prior = float(sp["unknown_prior"])
     fog_clear = np.where(unknown, 1.0 - prior, 1.0)
     clear_tof = np.ones((nb, nx, ny))                  # chance of missing every ToF reading's thing
     # A reading's arc never moves once taken, so what it covers for each column and shape

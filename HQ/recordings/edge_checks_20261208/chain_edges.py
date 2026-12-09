@@ -24,7 +24,7 @@ cameras' edge pixels.
 import runpy, sys, os, io, contextlib, json
 import numpy as np, cv2
 from scipy.spatial import cKDTree
-OUT = "recordings/edge_checks_20261208/"
+OUT = os.path.dirname(os.path.abspath(__file__)) + "/"
 sys.argv = ["x", os.environ["TMPJPG"]]
 with contextlib.redirect_stdout(io.StringIO()):
     g = runpy.run_path(OUT + "outline_match.py")
@@ -502,8 +502,10 @@ print(f"{len(edges3d)} edge paths; {sum(len(e['p']) for e in edges3d)} corner po
 hs = np.array([np.mean([q[2] for q in e["p"]]) for e in edges3d])
 print(f"edges by mean height: floor 0-2 cm {np.sum(hs <= .02)}, 3-8 cm {np.sum((hs > .02) & (hs <= .08))}, 8-20 cm {np.sum((hs > .08) & (hs <= .2))}, over 20 cm {np.sum(hs > .2)}")
 camfull = [dict(K=c.K.tolist(), R=c.R.tolist(), t=c.t.tolist()) for c in (c1, C2cam)]
-json.dump(dict(edges=edges3d, cams=out3["cams"], camfull=camfull, run=run, tick=k, sigma=round(sigma, 2), B=B, T=T),
-          open(OUT + "chain_edges_300.json", "w"), separators=(",", ":"))
+json.dump(dict(edges=edges3d, cams=out3["cams"], camfull=camfull, run=run, tick=TICK, sigma=round(sigma, 2), B=B, T=T),
+          open(os.environ.get("EDGE_JSON", OUT + "chain_edges_300.json"), "w"), separators=(",", ":"))
+if os.environ.get("EDGE_NOPICS") == "1":     # HQ's live edge map: only the JSON is needed
+    sys.exit(0)
 
 # --- picture: kept chains in cam1 by height, everything else white ---
 def col(z):

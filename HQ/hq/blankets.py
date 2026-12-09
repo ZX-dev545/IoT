@@ -1,0 +1,232 @@
+"""Blankets fired from the robot, as obstacles for HQ's planner (`hq run --blankets`, `hq replay --blankets`).
+
+Two halves, at two speeds:
+- The edge map: 3D edges matched between the two fixed cameras
+  (recordings/edge_checks_20261208/chain_edges.py). It takes about 50-80 s a frame, so it runs in a
+  background process, at a lower priority than HQ, on the latest frames. A new one starts as soon as
+  the last one finishes (no sooner than every PERIOD_S). While the robot stands still, the frames of
+  up to 8 ticks are averaged (less sensor noise, as the scripts were tuned on); once it moves, the
+  average restarts.
+- The blankets (blanket_robot.py): fired from wherever the robot is now, on the latest edge map,
+  re-fired whenever it has moved REFIRE_M or turned 20 degrees, or a new edge map arrives (about 1 s).
+  Each object's solid part (what the blanket wraps, clipped by both cameras) and its fog part (hidden
+  from both cameras, in front of the blanket) and each spike become planner objects:
+    solid: chance real 1;   fog: chance 0.5 (even odds for space nothing has seen, the planner's rule);
+    spikes in the robot's height band: thin objects, chance 1.
+  Only the part between 2 cm and the robot's top + 2 cm counts (the band used throughout).
+Spikes stick (once a spike from an end touching nothing, always a spike). Edge numbers change with each
+new edge map, so sticky spikes are carried over by place: a new segment within 2 cm of an old sticky one
+and within 20 degrees of its direction stays a spike.
+"""
+import os, sys, json, time, subprocess, threading
+import numpy as np
+import cv2
+
+HQ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(HQ, "recordings", "edge_checks_20261208")
+LIVE_REL = "recordings/_live_edges"            # the scripts read a recording-style folder, relative to HQ
+PERIOD_S = 30.0
+REFIRE_M, REFIRE_RAD = 0.10, np.radians(20)
+STILL_M = 0.01                                  # the robot counts as still if it moved less than this
+STEP = 0.02                                     # footprint sample spacing (m)
+P_SOLID, P_FOG = 1.0, 0.5
+
+
+class BlanketMap:
+    def __init__(self, cfg, period=PERIOD_S):
+        self.cfg, self.period = cfg, period
+        self.dir = os.path.join(HQ, *LIVE_REL.split("/"))
+        os.makedirs(self.dir, exist_ok=True)
+        self.json = os.path.join(self.dir, "edges.json")
+        self.buf, self.still_at = [], None
+        self.proc, self.started, self.job_t = None, 0.0, None
+        self.ns, self.version, self.map_t, self.loading = None, 0, None, False
+        self.cache = None
+        self.sticky = np.zeros((0, 6))         # (midpoint, unit direction) of sticky spike segments
+        self.status = "waiting for both cameras' poses and frames"
+        self.lock = threading.Lock()
+        body = np.array(cfg["robot"]["body_mm"]) / 1000
+        self.band = (0.02, float(body[2]) + 0.02)
+
+    # ---------- the edge map, in the background ----------
+    def feed(self, cams, imgs, robot, now=None):
+        """Every tick: keep the frames, start or collect the background edge map."""
+        now = time.time() if now is None else now
+        pos = None if robot is None else np.asarray(robot["pos"][:2], float)
+        if pos is None or self.still_at is None or np.linalg.norm(pos - self.still_at) > STILL_M:
+            self.buf = []
+            self.still_at = pos
+        self.buf = (self.buf + [[im.copy() for im in imgs]])[-8:]
+        if self.proc is not None and self.proc.poll() is not None:
+            ok = self.proc.returncode == 0 and os.path.exists(self.json + ".next")
+            self.proc = None
+            if ok:
+                os.replace(self.json + ".next", self.json)
+                self.status = f"edge map done in {now - self.started:.0f} s; loading"
+                self.loading = True
+                threading.Thread(target=self._load, args=(self.job_t,), daemon=True).start()
+            else:
+                self.status = f"edge map failed (see {LIVE_REL}/edge_map.log)"
+        posed = len(cams) >= 2 and all(getattr(c, "R", None) is not None for c in cams[:2])
+        # wait for 8 still frames to average, unless the robot keeps moving (then any frame, after 2 periods)
+        ready = len(self.buf) >= 8 or now - self.started >= 2 * self.period + 10
+        if self.proc is None and not self.loading and posed and ready and now - self.started >= self.period:
+            self._start(cams, robot, now)
+
+    def _start(self, cams, robot, now):
+        for c in ("cam1", "cam2"):              # clear the last job's frames (files, not the folder:
+            d = os.path.join(self.dir, c)       # OneDrive can hold a folder open on Windows)
+            os.makedirs(d, exist_ok=True)
+            for f in os.listdir(d):
+                try:
+                    os.remove(os.path.join(d, f))
+                except OSError:
+                    pass
+        for i, frame in enumerate(self.buf):
+            for c, im in zip(("cam1", "cam2"), frame[:2]):
+                cv2.imwrite(os.path.join(self.dir, c, f"raw_{i:06d}.jpg"), im, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        row = dict(t=now, cameras=[dict(name=c.name, K=c.K.tolist(), R=np.asarray(c.R).tolist(),
+                                        t=np.asarray(c.t).ravel().tolist()) for c in cams[:2]])
+        if robot is not None:
+            row["robot"] = dict(pos=list(robot["pos"]), yaw=robot["yaw"],
+                                centre=list(robot.get("centre", robot["pos"])))
+        with open(os.path.join(self.dir, "scene.jsonl"), "w") as f:
+            f.write(json.dumps(row) + "\n")
+        env = dict(os.environ, EDGE_RUN=LIVE_REL, EDGE_TICK="0", EDGE_JSON=self.json + ".next", EDGE_NOPICS="1",
+                   TMPJPG=os.path.join(self.dir, "outline.jpg"), JOIN_R="9")
+        flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        self.proc = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "chain_edges.py")], cwd=HQ, env=env,
+                                     stdout=open(os.path.join(self.dir, "edge_map.log"), "w"),
+                                     stderr=subprocess.STDOUT, creationflags=flags)
+        self.started, self.job_t = now, now
+        self.status = f"edge map running on {len(self.buf)} averaged frame(s)"
+
+    def _load(self, t):
+        """Build the blanket machinery (blanket_robot.py, up to its demo drive) on the new edge map."""
+        try:
+            src = open(os.path.join(SCRIPTS, "blanket_robot.py")).read().split("# robot positions:")[0]
+            g = {"__file__": os.path.join(SCRIPTS, "blanket_robot.py"), "__name__": "hq_blankets",
+                 "print": lambda *a, **k: None}
+            os.environ["EDGE_JSON"] = self.json
+            sys.modules.pop("blanket_common", None)
+            exec(compile(src, "blanket_robot.py", "exec"), g)
+            self._carry_sticky(g)
+            with self.lock:
+                self.ns, self.map_t, self.cache = g, t, None
+                self.version += 1
+            self.status = f"edge map {self.version}: {len(g['P3'])} edges, {len(set(g['OBJ']))} objects"
+        except Exception as e:                  # keep the last good map
+            self.status = f"edge map load failed: {e!r}"
+        finally:
+            self.loading = False
+
+    # ---------- sticky spikes, carried across edge maps by place ----------
+    @staticmethod
+    def _segs(g, keys):
+        out = []
+        for i, k in keys:
+            a, b = g["P3"][i][k], g["P3"][i][k + 1]
+            d = b - a
+            out.append(np.r_[(a + b) / 2, d / (np.linalg.norm(d) + 1e-12)])
+        return np.array(out).reshape(-1, 6)
+
+    def _carry_sticky(self, g):
+        if not len(self.sticky):
+            return
+        keys = [(i, k) for i, P in enumerate(g["P3"]) for k in range(len(P) - 1)]
+        S = self._segs(g, keys)
+        for (i, k), s in zip(keys, S):
+            near = np.linalg.norm(self.sticky[:, :3] - s[:3], axis=1) < 0.02
+            if near.any() and (np.abs(self.sticky[near, 3:] @ s[3:]) > np.cos(np.radians(20))).any():
+                g["SPIKES_SEEN"].add((i, k))
+
+    # ---------- blankets from where the robot is ----------
+    def outside(self, g, sp):
+        """A blocking object over the floor columns of the planner's grid that are outside either
+        camera's picture, or outside the outline of floor-height edges (skirting bottom, door
+        threshold, the bed's floor line: floor the cameras matched as floor). The floor plane carries
+        on past walls and under the bed, whose faces have no edges, so there it would look open."""
+        key = (self.version, tuple(np.round(sp["lo"][:2], 3)), sp["nx"], sp["ny"], sp["cell"])
+        if getattr(self, "_out_key", None) == key:
+            return self._out
+        nx, ny, cell, lo = sp["nx"], sp["ny"], sp["cell"], np.asarray(sp["lo"], float)
+        gx, gy = np.meshgrid(lo[0] + (np.arange(nx) + .5) * cell, lo[1] + (np.arange(ny) + .5) * cell, indexing="ij")
+        X = np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size)]
+        ok = np.ones(len(X), bool)
+        for cam in g["CAMS"]:
+            uv, z = cam.project(X)
+            ok &= (z > 0) & (uv[:, 0] >= 0) & (uv[:, 0] < 800) & (uv[:, 1] >= 0) & (uv[:, 1] < 600)
+        fl = np.concatenate([g["dense"](P, 0.02) for P in g["P3"]])
+        fl = fl[fl[:, 2] <= 0.02][:, :2]
+        if len(fl) >= 3:
+            hull = cv2.convexHull(fl.astype(np.float32))
+            ok &= np.array([cv2.pointPolygonTest(hull, (float(x), float(y)), False) >= 0 for x, y in X[:, :2]])
+        xy = X[~ok, :2]
+        self._out = [dict(xy=xy, h=self.band[1], p=1.0, sigma=0.0, kind="outside", o=-1)] if len(xy) else []
+        self._out_key = key
+        return self._out
+
+    def objects(self, robot, sp=None):
+        """Planner objects (planner.object_hit) from blankets fired at the robot's pose, and a summary.
+        With the planner's grid `sp`, also the floor outside the cameras' pictures / the room (outside)."""
+        with self.lock:
+            g, version = self.ns, self.version
+        if g is None or robot is None:
+            return [], dict(status=self.status)
+        out_obj = [] if sp is None else self.outside(g, sp)
+        O2 = np.asarray(robot.get("centre", robot["pos"])[:2], float)
+        yaw = float(robot["yaw"])
+        c = self.cache
+        if c is not None and c["version"] == version and np.linalg.norm(O2 - c["O2"]) < REFIRE_M \
+                and abs((yaw - c["yaw"] + np.pi) % (2 * np.pi) - np.pi) < REFIRE_RAD:
+            return c["objs"] + out_obj, dict(c["summary"], status=self.status, map_age_s=round(time.time() - self.map_t),
+                                             fired_s_ago=round(time.time() - c["t"], 1))
+        t0 = time.time()
+        lines, objs = g["blankets"](O2, yaw)
+        self.sticky = self._segs(g, sorted(g["SPIKES_SEEN"]))
+        out, solid_l, fog_l = [], 0.0, 0.0
+        for o in objs:
+            sd = float(np.median([np.median(g["E"][i]["zsd"]) for i in np.nonzero(g["OBJ"] == o["o"])[0]]))
+            for key, p in (("s", P_SOLID), ("f", P_FOG)):
+                xy, h = self._footprint(g, o[key + "v"], o[key + "f"])
+                if len(xy):
+                    out.append(dict(xy=xy, h=h, p=p, sigma=sd, kind="solid" if key == "s" else "fog", o=o["o"]))
+            solid_l += o["solid"]; fog_l += o["fog"]
+        n_spike = 0
+        for l in lines:
+            P = np.array(l["p"])
+            if l["k"] == "spike" and P[:, 2].max() >= self.band[0] and P[:, 2].min() <= self.band[1]:
+                n_spike += 1
+                out.append(dict(xy=g["dense"](P, STEP / 2)[:, :2], h=float(min(P[:, 2].max(), self.band[1])),
+                                p=P_SOLID, sigma=0.0, kind="spike", o=l["o"]))
+        summary = dict(edge_map=version, map_age_s=round(time.time() - self.map_t, 0), objects=len(objs),
+                       solid_l=round(solid_l, 1), fog_l=round(fog_l, 1), spikes=n_spike,
+                       fire_ms=round(1000 * (time.time() - t0)),
+                       lines=[dict(p=l["p"], k=l["k"]) for l in lines if l["k"] != "robot"])
+        self.cache = dict(version=version, O2=O2, yaw=yaw, objs=out, summary=summary, t=time.time())
+        return out + out_obj, dict(summary, status=self.status, fired_s_ago=0.0)
+
+    def _footprint(self, g, v, f):
+        """Floor points (every STEP m) under the part of a mesh in the robot's height band, and its top."""
+        if not v:
+            return np.zeros((0, 2)), 0.0
+        m3d = g["m3d"]
+        slab = m3d.Manifold.cube((40, 40, self.band[1] - self.band[0])).translate((-20, -20, self.band[0]))
+        M = m3d.Manifold(m3d.Mesh(vert_properties=np.array(v, np.float32), tri_verts=np.array(f, np.uint32))) ^ slab
+        if M.is_empty():
+            return np.zeros((0, 2)), 0.0
+        polys = [np.array(p) for p in M.project().to_polygons()]
+        allp = np.concatenate(polys)
+        lo = np.floor(allp.min(0) / STEP) * STEP - STEP
+        n = np.ceil((allp.max(0) - lo) / STEP).astype(int) + 2
+        mask = np.zeros((n[1], n[0]), np.uint8)
+        cv2.fillPoly(mask, [np.round((p - lo) / STEP * 8).astype(np.int32) for p in polys], 1, shift=3)
+        for p in polys:                         # thin parts: keep their outline too
+            cv2.polylines(mask, [np.round((p - lo) / STEP * 8).astype(np.int32)], True, 1, 1, shift=3)
+        ys, xs = np.nonzero(mask)
+        top = float(min(np.asarray(M.to_mesh().vert_properties)[:, 2].max(), self.band[1]))
+        return np.c_[lo[0] + xs * STEP, lo[1] + ys * STEP], top
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()

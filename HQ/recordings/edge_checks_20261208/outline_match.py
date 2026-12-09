@@ -34,12 +34,16 @@ sys.path.insert(0, HQ)
 from hq.geometry import Camera
 from hq.parallax import floor_homography
 
-run, k, out = "recordings/20261208_170105", 300, sys.argv[1]
+# EDGE_RUN / EDGE_TICK: any recording-style folder (HQ's live edge map writes one per refresh)
+run = os.environ.get("EDGE_RUN", "recordings/20261208_170105"); k = int(os.environ.get("EDGE_TICK", 300)); out = sys.argv[1]
+TICK = k                     # k is reused as a loop variable below
 rows = [json.loads(l) for l in open(f"{run}/scene.jsonl")]
 ref = [r for r in rows if len(r.get("cameras") or []) == 2][-1]
 cam_of = lambda c: Camera(c["name"], np.array(c["K"]), np.zeros(5), (800, 600), np.array(c["R"]), np.array(c["t"]))
 c1, c2 = (cam_of(c) for c in ref["cameras"])
-BGR = [np.clip(np.mean([cv2.imread(f"{run}/{c}/raw_{i:06d}.jpg").astype(np.float32) for i in range(k, k + 8)], 0) + .5, 0, 255).astype(np.uint8) for c in ("cam1", "cam2")]
+# average the 8 frames from tick k (whichever exist: a live refresh may have fewer)
+BGR = [np.clip(np.mean([cv2.imread(f"{run}/{c}/raw_{i:06d}.jpg").astype(np.float32) for i in range(k, k + 8)
+                        if os.path.exists(f"{run}/{c}/raw_{i:06d}.jpg")], 0) + .5, 0, 255).astype(np.uint8) for c in ("cam1", "cam2")]
 G = [cv2.cvtColor(b, cv2.COLOR_BGR2GRAY).astype(np.float32) for b in BGR]
 CAP = 8.0
 

@@ -42,8 +42,9 @@ CFG = json.load(open(HQ + "/config.json"))
 EYE_H = CFG["tof"]["mount_mm"][2] / 1000           # 0.17 m
 BODY = np.array(CFG["robot"]["body_mm"]) / 1000      # 0.23 x 0.168 x 0.16 m
 rows = [json.loads(l) for l in open(f"{HQ}/{J['run']}/scene.jsonl")]
-RB = rows[J["tick"]]["robot"]
-ROBOT = np.array(RB["centre"][:2]); YAW = RB["yaw"]
+RB = rows[min(J["tick"], len(rows) - 1)].get("robot") or dict(centre=[0.0, 0.0], yaw=0.0)   # live map: may be unseen
+ROBOT = np.array(RB.get("centre", RB.get("pos", [0, 0]))[:2]); YAW = RB["yaw"]
+YAW_NOW = YAW
 
 # --- objects: chains, nested outlines merged (as in blanket.py) ---
 ch = np.array([e["chain"] for e in E])

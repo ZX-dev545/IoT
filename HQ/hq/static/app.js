@@ -371,6 +371,15 @@ function buildDynamic(S) {
     const lp = S.lines.flatMap(([a, b]) => [V(...a), V(...b)]);
     const segs = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(lp), mats.line); segs.renderOrder = 10; G.edges.add(segs);
   }
+  // blankets fired from the robot (hq run --blankets): the 3D edges they wrap (teal) and the spikes
+  // that poke through (red)
+  for (const [k, col] of [["wrap", 0x2ec4b6], ["spike", 0xe63946]]) {
+    const ls = (S.blankets?.lines || []).filter(l => l.k === k);
+    if (!ls.length) continue;
+    const segs = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ls.flatMap(l => [V(...l.p[0]), V(...l.p[1])])),
+      new THREE.LineBasicMaterial({ color: col, depthTest: false }));
+    segs.renderOrder = 10; G.edges.add(segs);
+  }
   if (S.tof?.beam) {
     const [a, b] = S.tof.beam;
     G.beam.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(...a), V(...b)]), mats.beam));

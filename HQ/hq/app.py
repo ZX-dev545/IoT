@@ -595,7 +595,7 @@ def _cam_info(cams):
 
 
 def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, speed=1.0, start_s=0.0,
-        poses=None, windows=True, cameras_may_move=False):
+        poses=None, windows=True, cameras_may_move=False, blankets=False):
     cams = load_cameras(cfg, need_pose=fixed)       # intrinsics only, unless using saved poses
     names = [c.name for c in cams]
     lc = LiveCal(cfg, cams, may_move=cameras_may_move)
@@ -638,6 +638,13 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
 
     det = robot_detector(cfg)
     tcfg = cfg.get("tof", {})
+    blanket_map = None
+    if blankets:                # blankets fired from the robot on a background edge map (blankets.py)
+        from .blankets import BlanketMap
+        blanket_map = BlanketMap(cfg)
+        print("blankets on: 3D edges from both cameras in the background (about a minute each, on the "
+              "latest frames); blankets fired from the robot become obstacles for the planner "
+              "(solid; fog at even odds; spikes)")
     tof_rx = free = None
     if replay:
         from .tof import FreeSpace
@@ -709,13 +716,15 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
     except KeyboardInterrupt:
         pass
     finally:
+        if blanket_map is not None:
+            blanket_map.close()
         if rec is not None:
             rec.close()
 
 
 def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx, free, server,
           seen_version, seen_epoch, settled, rec, period, auto=None, r_robot=0.15, robot_foot=None, windows=True,
-          tofmap=None, change_log=None, history=None, **_):
+          tofmap=None, change_log=None, history=None, blanket_map=None, **_):
     if rec is not None:
         from .record import debug_overlay
     finished = False
@@ -731,6 +740,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
     last_tick = None
     while True:
         t0 = time.time()
+        blanket_info = None
         # how long each stage took this tick (ms), and the methods inside it (spans.py)
         timing, _t = {}, [time.perf_counter()]
 
@@ -878,6 +888,13 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
 
         # --- 3D map: from the first moment there is anything, at whatever uncertainty ---
         idx = [k for k, c in enumerate(cams) if c in settled]
+        if blanket_map is not None and len(idx) >= 2:
+            with span("blankets: keep frames, run edge map in background"):
+                try:                    # an extra: never let it stop HQ
+                    blanket_map.feed([cams[k] for k in idx[:2]], [imgs[k] for k in idx[:2]], robot)
+                except Exception as e:
+                    blanket_map.status = f"blankets: {e!r}"
+                    print(blanket_map.status)
         meshes, lines, segs, points, space, plan = [], [], [[] for _ in cams], [], None, None
         hazard, objs, rel_sigma, psig, rsig, clip = None, [], None, None, None, None
         masks = [np.zeros(g.shape, np.uint8) for g in grays]
@@ -990,6 +1007,20 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 # corner points: a box's middle is as solid as its corners
                 with span("obstacles as objects", n=len(meshes)):
                     objs = planner_objects(meshes, Pc, prob_c, ps_c)
+                if blanket_map is not None:
+                    # blankets fired from where the robot is now (blankets.py): solid, fog, spikes
+                    with span("blankets fired from the robot"):
+                        try:
+                            b_objs, blanket_info = blanket_map.objects(robot, sp)
+                        except Exception as e:
+                            b_objs, blanket_info = [], dict(status=f"blankets: {e!r}")
+                            print(blanket_info["status"])
+                    objs = objs + b_objs
+                    if b_objs:
+                        # the blankets are the map now: their fog (even odds) is what nothing has
+                        # seen, and floor outside the cameras' pictures / the room blocks; so the
+                        # planner's own guess for the map's unknown columns is not added on top
+                        sp = dict(sp, unknown_prior=0.0)
                 # the time-of-flight sensor's readings, each one thing somewhere on its arc
                 # (tofmap.reading_objects): measured from the robot itself, so placed
                 # relative to it within the robot's position noise
@@ -1204,7 +1235,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                        fps={s.name: round(s.fps, 1) for s in streams},
                        timing=timing, timing_tree=tm.summary()),
             cam2d=cam2d, metrics=metrics, hazard=hz, link=link, threads=threads, clip=clip_s,
-            mode=dict(replay=hasattr(streams[0], "done"), windows=bool(windows)))
+            mode=dict(replay=hasattr(streams[0], "done"), windows=bool(windows)),
+            blankets=blanket_info)
         server.set_scene(**scene)
         if history is not None:
             _history_row(history, lc, cams, robot, changes, points, meshes, metrics, tof, plan, timing, dyn, clip_s)
