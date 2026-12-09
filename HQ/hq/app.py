@@ -931,7 +931,9 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
         if blanket_map is not None and len(idx) >= 2:
             with span("blankets: keep frames, run edge map in background"):
                 try:                    # an extra: never let it stop HQ
-                    blanket_map.feed([cams[k] for k in idx[:2]], [imgs[k] for k in idx[:2]], robot)
+                    sig = [lc.pose_sigma(k) if lc.registered[k] and lc.sigma[k] is not None else None
+                           for k in idx[:2]] if lc is not None else None
+                    blanket_map.feed([cams[k] for k in idx[:2]], [imgs[k] for k in idx[:2]], robot, sigma=sig)
                 except Exception as e:
                     blanket_map.status = f"blankets: {e!r}"
                     print(blanket_map.status)

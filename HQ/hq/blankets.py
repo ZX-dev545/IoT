@@ -58,6 +58,7 @@ class BlanketMap:
         self.buf, self.still_at = [], None
         self.proc, self.started, self.job_t = None, 0.0, None
         self.first_posed = None
+        self.err_last, self.small_steps = None, 0   # placement updates (see _settled)
         self.last_job_s = None
         self.ns, self.version, self.map_t, self.loading = None, 0, None, False
         self.cache = None
@@ -77,8 +78,9 @@ class BlanketMap:
         self.sure_h = self.drive_over + 2 * 0.013
 
     # ---------- the edge map, in the background ----------
-    def feed(self, cams, imgs, robot, now=None):
-        """Every tick: keep the frames, start or collect the background edge map."""
+    def feed(self, cams, imgs, robot, now=None, sigma=None):
+        """Every tick: keep the frames, start or collect the background edge map. sigma: per camera,
+        its placement uncertainty (position m, angle rad), or None if not known."""
         now = time.time() if now is None else now
         pos = None if robot is None else np.asarray(robot["pos"][:2], float)
         if pos is None or self.still_at is None or np.linalg.norm(pos - self.still_at) > STILL_M:
@@ -108,8 +110,41 @@ class BlanketMap:
         # placed: counted from 0 the first map always started at once, on one frame (9 Dec)
         since = max(self.started, self.first_posed or now)
         ready = len(self.buf) >= 8 or now - since >= 2 * self.period + 10
+        if self.version == 0 and not self._settled(cams, robot, sigma, now):
+            return
         if self.proc is None and not self.loading and posed and ready and now - self.started >= self.period:
             self._start(cams, robot, now)
+
+    def _settled(self, cams, robot, sigma, now):
+        """Whether the cameras' placement has stopped tightening, for the first edge map.
+
+        Started as soon as both cameras were placed (8 still frames later), the map was built on the
+        first rough placement, about 15 cm and 6 deg from one marker sighting: edges came out lifted
+        off the floor, boxes half found (9 Dec, 19:35-20:07 runs: 2-10% of edges at floor height,
+        against 31% at 18:40). With the robot still, the placement tightens by itself over a minute
+        or two (corner pairs, the sheet: 15 cm / 5.8 deg to 4.6 cm / 1.3 deg at 05:24), but in steps:
+        it updates every 20 s to 5 min, flat in between (a 30 s window without improvement read a flat
+        stretch as settled). So the map waits until two updates in a row each make how far the worst
+        camera may put an edge (position + distance to the robot x angle) better by under the edges'
+        own spread (1.3 cm median): the next update is not expected to change the map. On the day's
+        recordings that is 3 to 20 minutes after both cameras are placed, at 4-7 cm and 1-3 deg."""
+        if sigma is None or any(sg is None for sg in sigma[:2]):
+            self.status = "edge map waiting: camera placement not yet known"
+            return False
+        at = None if robot is None else np.asarray(robot["pos"][:3], float)
+        err = max(float(sg[0]) + float(sg[1]) * (np.linalg.norm(np.asarray(c.centre) - at) if at is not None
+                                                  else float(np.asarray(c.centre)[2]))
+                  for c, sg in zip(cams[:2], sigma[:2]))
+        if self.err_last is None:
+            self.err_last = err
+        elif abs(err - self.err_last) >= 0.001:            # an update (under 1 mm: the same placement)
+            self.small_steps = self.small_steps + 1 if self.err_last - err < 0.013 else 0
+            self.err_last = err
+        if self.small_steps < 2:
+            self.status = (f"edge map waiting for the camera placement to settle: edges may be off by "
+                           f"{100 * err:.0f} cm; small placement updates in a row: {self.small_steps} of 2")
+            return False
+        return True
 
     def _start(self, cams, robot, now):
         for c in ("cam1", "cam2"):              # clear the last job's frames (files, not the folder:
