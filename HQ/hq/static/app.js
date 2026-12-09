@@ -1055,6 +1055,22 @@ const SOURCES = [
   ["unknown", "Unknown-space guess", "columns nothing has seen, as likely occupied as the seen ones (off with blankets: their fog stands for it)", ["fog", "unseen"]],
 ];
 const PLANNER_ALWAYS = ["hazard", "path", "replan", "clear", "free", "cams", "grid"];   // what the planner made of it, and context
+// where the blankets are: the background edge map (about a minute a run) and what was fired
+function blanketProgress(S) {
+  const b = S.blankets, ps = S.plan_sources;
+  if (!b || !ps?.can_blankets) return "";
+  const have = b.edge_map != null, last = b.last_job_s ?? 60;
+  let bar = "";
+  if (b.job_s != null) {
+    const f = Math.min(b.job_s / last, 0.97);
+    bar = `<div class="lt-bar"><div class="bar"><div style="width:${(100 * f).toFixed(0)}%"></div></div></div>
+      <div class="muted">Edge map ${have ? b.edge_map + 1 : 1} running: ${b.job_s} s of about ${last} s${b.last_job_s == null ? " (first run: a guess)" : ""}</div>`;
+  } else if (b.loading) bar = `<div class="muted">Edge map done; loading…</div>`;
+  else bar = `<div class="muted">${esc(b.status || "")}${b.frames != null && b.frames < 8 ? ` · ${b.frames}/8 still frames for the next` : ""}</div>`;
+  const now = have ? `<div><b>Edge map ${b.edge_map}</b> (${Math.round(b.map_age_s / 60)} min old): ${b.objects} objects, ${b.solid_l} L solid, ${b.fog_l} L fog, ${b.spikes} spikes</div>`
+    : `<div class="status-line warn">No blankets yet${ps.blankets && !ps.unknown ? ": until they come the planner keeps its unknown-space guess on" : ""}. Wait for the first edge map before sending the robot anywhere.</div>`;
+  return `<div class="blanket-prog">${now}${bar}</div>`;
+}
 let srcPending = null;          // {src, t}: what was just clicked, until HQ reports it (or 5 s)
 function sourcesCard(S) {
   const ps = S.plan_sources; if (!ps) return "";
@@ -1064,6 +1080,7 @@ function sourcesCard(S) {
     <div class="srcs">${SOURCES.map(([k, lbl, d]) => { const dis = k === "blankets" && !ps.can_blankets;
       return `<label class="src-row${dis ? " dis" : ""}"><input type="checkbox" data-src="${k}" ${v(k) ? "checked" : ""} ${dis ? "disabled" : ""}>
         <span><b>${esc(lbl)}</b><span class="muted">${esc(dis ? "start HQ with --blankets to use these" : d)}</span></span></label>`; }).join("")}</div>
+    ${blanketProgress(S)}
     <button class="btn" id="src-sync" title="Turn the 3D map's layers to exactly these sources plus what the planner made of them (collision chance, path, last change of plan, turning circle, space the robot proved empty); everything else off">Show only what the planner uses</button></div>`;
 }
 document.addEventListener("change", e => {

@@ -55,6 +55,7 @@ class BlanketMap:
         self.buf, self.still_at = [], None
         self.proc, self.started, self.job_t = None, 0.0, None
         self.first_posed = None
+        self.last_job_s = None
         self.ns, self.version, self.map_t, self.loading = None, 0, None, False
         self.cache = None
         self.sticky = np.zeros((0, 6))         # (midpoint, unit direction) of sticky spike segments
@@ -77,6 +78,7 @@ class BlanketMap:
             self.proc = None
             if ok:
                 os.replace(self.json + ".next", self.json)
+                self.last_job_s = round(now - self.started)
                 self.status = f"edge map done in {now - self.started:.0f} s; loading"
                 self.loading = True
                 threading.Thread(target=self._load, args=(self.job_t,), daemon=True).start()
@@ -186,20 +188,26 @@ class BlanketMap:
         self._out_key = key
         return self._out
 
+    def job(self):
+        """Progress for the dashboard: seconds the edge map has been running (None if idle),
+        how long the last one took, and the still frames gathered for the next."""
+        return dict(job_s=round(time.time() - self.started) if self.proc is not None else None,
+                    last_job_s=self.last_job_s, frames=len(self.buf), loading=bool(self.loading))
+
     def objects(self, robot, sp=None):
         """Planner objects (planner.object_hit) from blankets fired at the robot's pose, and a summary.
         With the planner's grid `sp`, also the floor outside the cameras' pictures / the room (outside)."""
         with self.lock:
             g, version = self.ns, self.version
         if g is None or robot is None:
-            return [], dict(status=self.status)
+            return [], dict(status=self.status, **self.job())
         out_obj = [] if sp is None else self.outside(g, sp)
         O2 = np.asarray((robot["centre"] if "centre" in robot else robot["pos"])[:2], float)
         yaw = float(robot["yaw"])
         c = self.cache
         if c is not None and c["version"] == version and np.linalg.norm(O2 - c["O2"]) < REFIRE_M \
                 and abs((yaw - c["yaw"] + np.pi) % (2 * np.pi) - np.pi) < REFIRE_RAD:
-            return c["objs"] + out_obj, dict(c["summary"], status=self.status, map_age_s=round(time.time() - self.map_t),
+            return c["objs"] + out_obj, dict(c["summary"], status=self.status, **self.job(), map_age_s=round(time.time() - self.map_t),
                                              fired_s_ago=round(time.time() - c["t"], 1))
         t0 = time.time()
         lines, objs = g["blankets"](O2, yaw)
@@ -233,7 +241,7 @@ class BlanketMap:
                        # the blankets themselves, for the viewer: each object's solid and fog parts
                        meshes=[dict(k=k, v=o[k[0] + "v"], f=o[k[0] + "f"]) for o in objs for k in ("solid", "fog") if o[k[0] + "v"]])
         self.cache = dict(version=version, O2=O2, yaw=yaw, objs=out, summary=summary, t=time.time())
-        return out + out_obj, dict(summary, status=self.status, fired_s_ago=0.0)
+        return out + out_obj, dict(summary, status=self.status, **self.job(), fired_s_ago=0.0)
 
     def _footprint(self, g, v, f):
         """Floor points (every STEP m) under the part of a mesh in the robot's height band, and its top."""

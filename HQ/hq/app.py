@@ -1049,7 +1049,11 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                             print(blanket_info["status"])
                     if plan_src["blankets"]:
                         objs = objs + b_objs
-                if not plan_src["unknown"]:
+                # blankets switched on but none fired yet (no edge map in the first minute or
+                # so): nothing stands for unseen space, so the guess stays on until they come
+                # (9 Dec: the robot drove before the first map, through unseen space taken as empty)
+                no_blankets_yet = plan_src["blankets"] and not (blanket_map is not None and b_objs)
+                if not plan_src["unknown"] and not no_blankets_yet:
                     # the planner's guess for the map's unknown columns, off: with blankets their
                     # fog (even odds) already stands for what nothing has seen, and floor outside
                     # the cameras' pictures / the room blocks

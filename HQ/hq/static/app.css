@@ -303,3 +303,6 @@ table.events tr.sel td { background: var(--accent-dim); }
 .src-row.dis { opacity: .5; cursor: default; }
 #side .btn { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
 #side .btn:hover { border-color: var(--accent); }
+.blanket-prog { margin: 0 0 8px; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+.blanket-prog .bar { display: flex; height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+.blanket-prog .bar > div { background: var(--accent); }
