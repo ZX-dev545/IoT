@@ -42,11 +42,25 @@ from . import planner as PL
 RES = 0.01                      # raster for the lines (m); vertices then moved onto the exact line
 SAMPLE = 0.03                   # poses along a piece every 3 cm: a rectangle slid along its own long
                                 # axis by less than its length (23 cm) covers the whole strip between
-SWEEP_STEP = np.radians(2.0)    # turn sweeps: body every 2 deg (a corner 14 cm out misses < 1.5 mm)
+RING = 72                       # headings round the circle at a turning point: every 5 deg. Between two
+                                # sampled headings the body misses a sliver r(1 - cos(step/2)) deep at
+                                # its far corner (r = 14.3 cm): 0.14 mm at 5 deg, far under the 1.3 cm spread
+SWEEP_STEP = 2 * np.pi / RING   # turn sweeps read off that ring
 SIMPLIFY = 0.002                # chain vertices dropped while the chain stays within 2 mm
 CONNECT_K, CONNECT_R = 12, 1.0  # start / goal joined to up to 12 line vertices within 1 m
+LATTICE = 0.10                  # open floor: a 10 cm lattice searched like a grid (8 neighbours), joined
+                                # to the lines; the lines carry the route between obstacles, the lattice
+                                # everywhere else (the body is 23 x 17 cm: no gap it fits is skipped by a
+                                # 10 cm step, and the gaps it only just fits have a line through them)
+NEAR_OK = 0.05                  # a straight piece off the lines may pass nearer an obstacle than its ends
+                                # only while the chance of touching stays under 5% (about 2 cm clear at the
+                                # edge map's 1.3 cm spread)
 DEFAULT_SPREAD = 0.013          # without a measured sigma: the edge map's own spread (median 1.3 cm)
 AREA = ("fog", "outside_room")  # areas nothing has seen: cost, not line sites
+# not physical: the floor outside the cameras' pictures (blocks, as before) and the room outline
+# (fog) shape no lines; lines between real obstacles run on out to the map's edge. As a line
+# source the pictures' edge set the lines round the room, halfway to a border that is not there.
+NOT_SITES = AREA + ("outside",)
 MAX_STATES = 40000
 
 
@@ -101,6 +115,8 @@ class Chance:
         self.pr = np.array([float(o.get("p_clipped", o["p"])) for o in objects])
         self.fog = [o.get("fog") for o in objects]
         self.methods = sorted({m for m in self.fog if m})
+        self.by_method = [[k for k, f in enumerate(self.fog) if f == mth] for mth in self.methods]
+        self.sure = [k for k, f in enumerate(self.fog) if not f]
         self.tof = None if parts is None else np.asarray(parts["tof"])
         self.prior = None if parts is None else np.asarray(parts["fog"])
         self.sg = np.array([_spread(k, o, sigma_of) for k, o in enumerate(objects)])
@@ -112,7 +128,28 @@ class Chance:
         ij[:, 1] = np.clip(ij[:, 1], 0, self.sp["ny"] - 1)
         return ij
 
-    def at(self, xy, th, grp=None, ng=None):
+    def rings(self, pts, n_head):
+        """(p_pts, p_all), each (len(pts), n_head): the body turned on the spot at each point, at
+        n_head headings round the circle. One search for nearby obstacle points per point and
+        one batch for all (point by point, as A* asked, the fixed cost per call took ~2 s a plan)."""
+        pts = np.asarray(pts, float).reshape(-1, 2)
+        hs = np.arange(n_head) * (2 * np.pi / n_head)
+        xy = np.repeat(pts, n_head, 0)
+        th = np.tile(hs, len(pts))
+        pairs = None
+        if self.tree is not None and len(pts):
+            lists = self.tree.query_ball_point(pts, self.reach)
+            pose, flat = [], []
+            for i, l in enumerate(lists):
+                if l:
+                    l = np.asarray(l, int)
+                    flat.append(np.tile(l, n_head))
+                    pose.append(i * n_head + np.repeat(np.arange(n_head), len(l)))
+            pairs = (np.concatenate(pose), np.concatenate(flat)) if flat else (np.zeros(0, int), np.zeros(0, int))
+        pp, pa = self.at(xy, th, pairs=pairs)
+        return pp.reshape(-1, n_head), pa.reshape(-1, n_head)
+
+    def at(self, xy, th, grp=None, ng=None, pairs=None):
         """Per group of poses (default: each pose its own): (chance from things the map has
         evidence of, not fog: over 0.5 blocks, as planner.plan; the full chance, fog and the
         unknown-space guess too, for cost). Fog never blocks by itself (planner.plan); with near
@@ -121,16 +158,22 @@ class Chance:
         A group is touched by an object if any of its poses is (a turn sweep)."""
         xy, th = np.asarray(xy, float).reshape(-1, 2), np.asarray(th, float).ravel()
         m = len(xy)
+        each = grp is None                  # one pose per group: plain assignment, not maximum.at
         grp = np.arange(m) if grp is None else np.asarray(grp, int)
         ng = m if ng is None else ng
         n = len(self.objects)
         val = np.zeros((ng, n))
         if self.tree is not None and m:
-            lists = self.tree.query_ball_point(xy, self.reach)
-            lens = np.fromiter((len(l) for l in lists), int, m)
+            if pairs is not None:           # (pose, point) pairs worked out already (rings())
+                pose, flat = pairs
+                lens = np.array([len(flat)])
+            else:
+                lists = self.tree.query_ball_point(xy, self.reach)
+                lens = np.fromiter((len(l) for l in lists), int, m)
             if lens.sum():
-                flat = np.fromiter(chain.from_iterable(lists), int, lens.sum())
-                pose = np.repeat(np.arange(m), lens)
+                if pairs is None:
+                    flat = np.fromiter(chain.from_iterable(lists), int, lens.sum())
+                    pose = np.repeat(np.arange(m), lens)
                 d = _srect(self.foot, self.P[flat, 0] - xy[pose, 0], self.P[flat, 1] - xy[pose, 1], th[pose])
                 key = grp[pose] * n + self.own[flat]
                 order = np.argsort(key, kind="stable")
@@ -147,14 +190,16 @@ class Chance:
             H = self.objects[k].get("hit")
             if H is not None:
                 v = np.asarray(H)[b if H.shape[0] > 1 else 0, ij[:, 0], ij[:, 1]]
-                np.maximum.at(val[:, k], grp, v)
+                if each:
+                    val[:, k] = np.maximum(val[:, k], v)
+                else:
+                    np.maximum.at(val[:, k], grp, v)
         clear = np.ones(ng)
         clear_fog = np.ones(ng)
         fogv = []
-        for mth in self.methods:
-            ks = [k for k, f in enumerate(self.fog) if f == mth]
+        for ks in self.by_method:
             fogv.append(val[:, ks].max(1))
-        sure = [k for k, f in enumerate(self.fog) if not f]
+        sure = self.sure
         if sure:
             clear *= np.prod(1.0 - val[:, sure], axis=1)
         if fogv:
@@ -162,10 +207,18 @@ class Chance:
             clear_fog = 1.0 - F.sum(0) / np.maximum((F > 0).sum(0), 1)
         tof = np.zeros(ng)
         if self.tof is not None and m:
-            np.maximum.at(tof, grp, self.tof[b if self.tof.shape[0] > 1 else 0, ij[:, 0], ij[:, 1]])
+            v = self.tof[b if self.tof.shape[0] > 1 else 0, ij[:, 0], ij[:, 1]]
+            if each:
+                tof = v.astype(float)
+            else:
+                np.maximum.at(tof, grp, v)
         prior = np.zeros(ng)
         if self.prior is not None and m:
-            np.maximum.at(prior, grp, self.prior[b if self.prior.shape[0] > 1 else 0, ij[:, 0], ij[:, 1]])
+            v = self.prior[b if self.prior.shape[0] > 1 else 0, ij[:, 0], ij[:, 1]]
+            if each:
+                prior = v.astype(float)
+            else:
+                np.maximum.at(prior, grp, v)
         p_pts = 1.0 - clear * (1.0 - tof)
         return p_pts, 1.0 - (1.0 - p_pts) * clear_fog * (1.0 - prior)
 
@@ -185,7 +238,7 @@ def lines(sp, objects, foot, fl, sigma_of=None):
     half = min(foot.left, foot.right)
     sites = {}
     for k, o in enumerate(objects):
-        if o.get("kind") in AREA:
+        if o.get("kind") in NOT_SITES:
             continue
         xy = _kept(sp, o, fl)
         if not len(xy) or float(o.get("p_clipped", o["p"])) <= 0:
@@ -390,6 +443,8 @@ class Search:
         self.pc, self.tc = {}, {}
         self.pk = {}                    # worst chance along a piece / through a turn (outside the escape)
         self.offline = set()            # the start and goal: their pieces are not on a line
+        self.free = set()               # lattice vertices: their pieces are not on a line either
+        self.ring = {}                  # vertex -> chance every 2 deg round the full circle
 
     def pieces(self, pairs):
         """(cost, blocked) for each (i, j): its length over the chance it is clear, every cm.
@@ -416,16 +471,20 @@ class Search:
             bl = np.bincount(G, blk.astype(float), len(todo)) > 0
             pk = np.zeros(len(todo))
             np.maximum.at(pk, G, np.where(esc, 0.0, p_all))
+            pkm = np.zeros(len(todo))               # the same, the map's obstacles only (no fog)
+            np.maximum.at(pkm, G, np.where(esc, 0.0, p_pts))
             # a piece to or from the start / goal is a straight line, not an equal-chance line:
             # it may not pass nearer anything than its own ends are (A* took a straight start-to-goal
             # piece 0.1 cm past an obstacle over the line through the jar / box 1 gap, 9 Dec)
-            off = [g for g, (i, j) in enumerate(todo) if i in self.offline or j in self.offline]
+            # (fog left out: fog at an end let a piece brush the obstacle beside it)
+            off = [g for g, (i, j) in enumerate(todo) if pkm[g] > NEAR_OK and
+                   (i in self.offline or j in self.offline or i in self.free or j in self.free)]
             if off:
                 E = np.array([self.X[k] for g in off for k in todo[g]])
                 H = np.repeat([self.heading(*todo[g]) for g in off], 2)
-                _, pe = self.ch.at(E, H)
+                pe, _ = self.ch.at(E, H)
                 for q, g in enumerate(off):
-                    if pk[g] > max(pe[2 * q], pe[2 * q + 1]) + 1e-6:
+                    if pkm[g] > max(pe[2 * q], pe[2 * q + 1]) + 1e-6:
                         bl[g] = True
             for g, pq in enumerate(todo):
                 self.pc[pq] = (float(cost[g]), bool(bl[g]))
@@ -441,22 +500,26 @@ class Search:
         metres (turn_cost) over the chance what the body sweeps is clear."""
         todo = [t for t in trip if t not in self.tc]
         if todo:
-            XY, TH, G, A = [], [], [], []
-            for g, (i, j, k) in enumerate(todo):
+            # the body's chance at each point every 2 deg round the full circle, once per point
+            # (a turn read off it: the lattice gives each point up to 8 ways in and 8 out, and
+            # the sweeps one by one took 6 of 8 s a plan, 9 Dec). The sweep's chance is the
+            # largest at any one heading on the way (the body is at one heading at a time).
+            need = sorted({j for _, j, _ in todo if j not in self.ring})
+            if need:
+                pp, pa = self.ch.rings(self.X[need], RING)
+                for q, j in enumerate(need):
+                    self.ring[j] = (pp[q], pa[q])
+            for (i, j, k) in todo:
                 h0, h1 = self.heading(i, j), self.heading(j, k)
                 d = _ang(h0, h1)
-                A.append(abs(d))
                 n = max(1, int(np.ceil(abs(d) / SWEEP_STEP)))
-                TH.append(h0 + d * np.arange(n + 1) / n)
-                XY.append(np.repeat(self.X[j][None], n + 1, 0))
-                G.append(np.full(n + 1, g))
-            XY, TH, G = map(np.concatenate, (XY, TH, G))
-            p_pts, p_all = self.ch.at(XY, TH, G, len(todo))
-            esc = np.array([np.linalg.norm(self.X[j] - self.start) <= self.r_escape for _, j, _ in todo])
-            for g, t in enumerate(todo):
-                m = self.turn_m * max(0.0, A[g] - self.free_rad)
-                self.tc[t] = (m / max(1.0 - min(p_all[g], 0.999), 1e-6), bool(p_pts[g] >= 0.5 and not esc[g]))
-                self.pk[t] = 0.0 if esc[g] else float(p_all[g])
+                ix = np.round((h0 + d * np.arange(n + 1) / n) / (2 * np.pi / RING)).astype(int) % RING
+                pp, pa = self.ring[j]
+                wp, wa = float(pp[ix].max()), float(pa[ix].max())
+                esc = np.linalg.norm(self.X[j] - self.start) <= self.r_escape
+                m = self.turn_m * max(0.0, abs(d) - self.free_rad)
+                self.tc[(i, j, k)] = (m / max(1.0 - min(wa, 0.999), 1e-6), bool(wp >= 0.5 and not esc))
+                self.pk[(i, j, k)] = 0.0 if esc else wa
         return [self.tc[t] for t in trip]
 
 
@@ -470,7 +533,7 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
     p, p_pts_grid, prior, parts = pre
     start, goal = np.asarray(start[:2], float), np.asarray(goal[:2], float)
     sig = hash(tuple((len(o["xy"]), round(float(o.get("p", 0)), 3), np.asarray(o["xy"], float).round(4).tobytes())
-                     for o in objects if o.get("kind") not in AREA))
+                     for o in objects if o.get("kind") not in NOT_SITES))
     if cache is not None and cache.get("sig") == sig:
         X, adj, polys, info = cache["X"], cache["adj"], cache["polys"], dict(cache["info"], lines_ms=0)
     else:
@@ -478,24 +541,59 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
         X, adj = graph(polys)
         info = dict(info, sites=n_sites, vertices=len(X))
         if cache is not None:
+            cache.clear()                   # the lattice fit check too: it belongs to the old obstacles
             cache.update(sig=sig, X=X, adj=adj, polys=polys, info=info)
     ch = Chance(sp, objects, foot, fl, parts, sigma_of)
+    # the lattice over open floor: points where the body fits at one heading of eight at least
+    lo, cell = ch.lo, sp["cell"]
+    span = np.array([sp["nx"], sp["ny"]]) * cell
+    gx, gy = np.arange(LATTICE / 2, span[0], LATTICE), np.arange(LATTICE / 2, span[1], LATTICE)
+    L = (lo + np.stack(np.meshgrid(gx, gy, indexing="ij"), -1)).reshape(-1, 2)
+    # kept with the lines while the obstacles stay the same (the ToF readings change each tick, but
+    # a piece into a point the ToF blocks is blocked anyway, checked exactly)
+    if cache is not None and cache.get("sig") == sig and "fits" in cache and len(cache["fits"]) == len(L):
+        fits = cache["fits"]
+    else:
+        lp, _ = ch.rings(L, 8)
+        fits = lp.min(1) < 0.5
+        if cache is not None:
+            cache["fits"] = fits
+    li = -np.ones(len(L), int)
+    nl = int(fits.sum())
     n = len(X)
-    S, T = n, n + 1
-    Xa = np.vstack([X, start[None], goal[None]]) if n else np.vstack([start[None], goal[None]])
-    adj = [set(s) for s in adj] + [set(), set()]
-    if n:
-        tr = cKDTree(X)
-        for e in (S, T):
-            d, ix = tr.query(Xa[e], k=min(CONNECT_K, n), distance_upper_bound=CONNECT_R)
-            for dd, j in zip(np.atleast_1d(d), np.atleast_1d(ix)):
-                if np.isfinite(dd):
-                    adj[e].add(int(j))
-                    adj[int(j)].add(e)
+    li[fits] = n + np.arange(nl)
+    S, T = n + nl, n + nl + 1
+    parts_ = [X.reshape(-1, 2), L[fits], start[None], goal[None]]
+    Xa = np.vstack(parts_)
+    adj = [set(q) for q in adj] + [set() for _ in range(nl + 2)]
+    lat = set(range(n, n + nl))
+    nyl = len(gy)
+    for a_ in np.nonzero(fits)[0]:
+        ia, ja = divmod(int(a_), nyl)
+        for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
+            ib, jb = ia + di, ja + dj
+            if 0 <= ib < len(gx) and 0 <= jb < nyl and fits[ib * nyl + jb]:
+                u, v = li[a_], li[ib * nyl + jb]
+                adj[u].add(v)
+                adj[v].add(u)
+    if n and nl:        # each lattice point to the line vertices in its own square's neighbourhood
+        trl = cKDTree(X)
+        for u, q in zip(range(n, n + nl), L[fits]):
+            for j in trl.query_ball_point(q, LATTICE * 0.75):
+                adj[u].add(j)
+                adj[j].add(u)
+    tr = cKDTree(Xa[:n + nl])
+    for e in (S, T):
+        d, ix = tr.query(Xa[e], k=min(CONNECT_K, n + nl), distance_upper_bound=CONNECT_R)
+        for dd, j in zip(np.atleast_1d(d), np.atleast_1d(ix)):
+            if np.isfinite(dd):
+                adj[e].add(int(j))
+                adj[int(j)].add(e)
     adj[S].add(T)
     adj[T].add(S)
     se = Search(ch, Xa, start, r_robot, turn_m, free_rad)
     se.offline = {S, T}
+    se.free = lat
     # the goal itself: clear at some heading?
     hs = np.linspace(-np.pi, np.pi, 72, endpoint=False)
     gp, _ = ch.at(np.repeat(goal[None], len(hs), 0), hs)
@@ -530,13 +628,16 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
                 heapq.heappush(heap, (nc + h(v), nc, v, u))
     if end is None:
         return dict(base, path=None, expanded=len(best),
-                    status="no way through along the equal-chance lines")
+                    status="no way through (equal-chance lines and open-floor lattice)")
     st = [end]
     while st[-1] != (S, -1):
         st.append(came[st[-1]])
     route = [s[0] for s in reversed(st)]
     route = _straighten(se, route, yaw, turn_m, free_rad)
     cost = _route_cost(se, route, yaw, turn_m, free_rad)[0]
+    seg = [float(np.linalg.norm(Xa[b_] - Xa[a_])) for a_, b_ in zip(route[:-1], route[1:])]
+    on = [w for w, a_, b_ in zip(seg, route[:-1], route[1:]) if a_ < n and b_ < n]
+    on_lines = sum(on) / max(sum(seg), 1e-9)
     P = Xa[route]
     dense = [P[0]]
     for a, b in zip(P[:-1], P[1:]):
@@ -553,7 +654,9 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
     judge = lambda xy, yaw_=yaw: route_cost(ch, xy, yaw_, turn_m, free_rad, start, r_robot)
     return dict(base, path=path.tolist(), length=length, cost=float(cost), turn_deg=float(np.degrees(turn)), judge=judge,
                 expanded=len(best), vertices_on_route=len(route), plan_ms=round(1000 * (time.perf_counter() - t0)),
-                status=f"path {length:.2f} m along lines of equal hit chance ({len(route) - 2} joints), "
+                on_lines=round(on_lines, 3),
+                status=f"path {length:.2f} m, {100 * on_lines:.0f}% along lines of equal hit chance "
+                       f"({len(route) - 2} joints), "
                        f"{100 * unk:.0f}% through unknown space (taken as {100 * prior:.0f}% likely occupied)")
 
 

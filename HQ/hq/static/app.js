@@ -1104,7 +1104,7 @@ const SOURCES = [
   ["blankets", "Blankets", "solid, fog, spikes, outside the room", ["blankets"]],
   ["tof", "Time-of-flight", "readings", ["tofwall", "beam"]],
   ["unknown", "Unknown-space guess", "unseen space as likely occupied", ["fog", "unseen"]],
-  ["graph", "Equal-chance graph", "routes along lines of equal hit chance; off: the grid search", ["lines"]],
+  ["graph", "Equal-chance graph", "routes along lines of equal hit chance between obstacles, a 10 cm lattice across open floor; off: the grid search", ["lines"]],
 ];
 const PLANNER_ALWAYS = ["hazard", "path", "replan", "clear", "free", "cams", "grid"];   // + "lines" with the graph on   // what the planner made of it, and context
 // where the blankets are: the background edge map (about a minute a run) and what was fired
