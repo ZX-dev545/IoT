@@ -80,7 +80,36 @@ def _kept(sp, o, fl):
 
 def _site(k, o):
     """Parts of one physical thing share a site (a blanket object's solid, low part and spikes)."""
+    if o.get("kind") == "tof":
+        return ("t", o["cluster"])
     return ("b", o["o"]) if o.get("kind") in ("solid", "low", "spike") and "o" in o else ("x", k)
+
+
+def reading_sites(readings, width):
+    """ToF readings (tofmap.reading_objects) as line sites: each arc a site's points, its chance
+    that the reading's thing is real as the site's chance. Arcs nearer each other than the body
+    is wide share a site: nothing fits between them, so a line between them leads nowhere (one
+    wall seen from several poses is one site; a box and a wall a body-width apart are two).
+    Only the lines use these; the chance along a route comes from hit_chance's ToF grid."""
+    out = [dict(xy=np.asarray(r["xy"], float).reshape(-1, 2), p=float(r["p"]), sigma=float(r["sigma"]),
+                kind="tof", h=1.0) for r in readings if len(r["xy"]) and r["p"] > 0]
+    if not out:
+        return []
+    par = list(range(len(out)))
+
+    def find(x):
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+    trees = [cKDTree(o["xy"]) for o in out]
+    for i in range(len(out)):
+        for j in range(i + 1, len(out)):
+            if find(i) != find(j) and trees[i].query(out[j]["xy"], distance_upper_bound=width)[0].min() < width:
+                par[find(i)] = find(j)
+    for i, o in enumerate(out):
+        o["cluster"] = find(i)
+    return out
 
 
 def _srect(foot, dx, dy, t):
@@ -103,8 +132,15 @@ class Chance:
     hit_chance does: objects independent, fog averaged over the methods predicting it; the ToF
     readings and the unknown-space guess from hit_chance's grids."""
 
-    def __init__(self, sp, objects, foot, fl, parts, sigma_of=None):
+    def __init__(self, sp, objects, foot, fl, parts, sigma_of=None, readings=None):
+        """readings: the ToF readings (tofmap.reading_objects), counted exactly at each pose's
+        own heading instead of hit_chance's ToF grid (8 headings 45 deg apart: a body checked
+        at the nearest one covered a whole 25 deg arc, and one 2/3-likely reading at 18 cm closed
+        the only way out of a pocket, 9 Dec)."""
         self.sp, self.foot, self.objects = sp, foot, objects
+        self.rd = None if readings is None else [
+            (np.asarray(r["xy"], float).reshape(-1, 2), np.asarray(r["share"], float), float(r["p"]),
+             max(float(r["sigma"]), 0.003)) for r in readings if len(r["xy"]) and r["p"] > 0]
         self.lo, self.cell = np.asarray(sp["lo"][:2], float), sp["cell"]
         exact = [k for k, o in enumerate(objects) if float(o.get("sigma", 0.0)) <= self.cell / 2]
         pts = [_kept(sp, objects[k], fl) for k in exact]
@@ -117,7 +153,7 @@ class Chance:
         self.methods = sorted({m for m in self.fog if m})
         self.by_method = [[k for k, f in enumerate(self.fog) if f == mth] for mth in self.methods]
         self.sure = [k for k, f in enumerate(self.fog) if not f]
-        self.tof = None if parts is None else np.asarray(parts["tof"])
+        self.tof = None if parts is None or readings is not None else np.asarray(parts["tof"])
         self.prior = None if parts is None else np.asarray(parts["fog"])
         self.sg = np.array([_spread(k, o, sigma_of) for k, o in enumerate(objects)])
         self.reach = foot.r_max + 4.0 * (self.sg[exact].max() if exact else 0.0) + 1e-6
@@ -206,7 +242,24 @@ class Chance:
             F = np.stack(fogv)
             clear_fog = 1.0 - F.sum(0) / np.maximum((F > 0).sum(0), 1)
         tof = np.zeros(ng)
-        if self.tof is not None and m:
+        if self.rd and m:
+            # each reading is one thing somewhere on its arc (share per cell): the chance the
+            # body touches it is p x the share it covers, each cell blurred by the spread
+            clear_t = np.ones(ng)
+            for cxy, share, pr, sg in self.rd:
+                c0 = cxy.mean(0)
+                rad = float(np.linalg.norm(cxy - c0, axis=1).max())
+                near = np.linalg.norm(xy - c0, axis=1) <= self.foot.r_max + rad + 4 * sg
+                if not near.any():
+                    continue
+                q = np.nonzero(near)[0]
+                d = _srect(self.foot, cxy[None, :, 0] - xy[q, None, 0], cxy[None, :, 1] - xy[q, None, 1], th[q, None])
+                hit = pr * (share[None, :] * ndtr(-d / sg)).sum(1)
+                v = np.zeros(ng)
+                np.maximum.at(v, grp[q], hit)
+                clear_t *= 1.0 - np.minimum(v, 1.0)
+            tof = 1.0 - clear_t
+        elif self.tof is not None and m:
             v = self.tof[b if self.tof.shape[0] > 1 else 0, ij[:, 0], ij[:, 1]]
             if each:
                 tof = v.astype(float)
@@ -240,7 +293,7 @@ def lines(sp, objects, foot, fl, sigma_of=None):
     for k, o in enumerate(objects):
         if o.get("kind") in NOT_SITES:
             continue
-        xy = _kept(sp, o, fl)
+        xy = np.asarray(o["xy"], float) if o.get("kind") == "tof" else _kept(sp, o, fl)
         if not len(xy) or float(o.get("p_clipped", o["p"])) <= 0:
             continue
         sg = _spread(k, o, sigma_of)
@@ -477,8 +530,11 @@ class Search:
             # it may not pass nearer anything than its own ends are (A* took a straight start-to-goal
             # piece 0.1 cm past an obstacle over the line through the jar / box 1 gap, 9 Dec)
             # (fog left out: fog at an end let a piece brush the obstacle beside it)
+            # Only the start's and goal's pieces (up to 1 m): the lattice's are 10-14 cm, too short
+            # to skim along anything, and with the rule a ToF reading adding 10-15% beside a strip
+            # shut every lattice piece past it, and with them the only way out (9 Dec)
             off = [g for g, (i, j) in enumerate(todo) if pkm[g] > NEAR_OK and
-                   (i in self.offline or j in self.offline or i in self.free or j in self.free)]
+                   (i in self.offline or j in self.offline)]
             if off:
                 E = np.array([self.X[k] for g in off for k in todo[g]])
                 H = np.repeat([self.heading(*todo[g]) for g in off], 2)
@@ -524,7 +580,7 @@ class Search:
 
 
 def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad=0.0, r_robot=0.14,
-         sigma_of=None, cache=None):
+         sigma_of=None, cache=None, readings=(), debug=None):
     """Like planner.plan (same keys; path every 2 cm), along the equal-chance lines. pre:
     hit_chance's result (its grids for the ToF readings and the unknown-space guess, and the
     p grid passed on for display). cache: a dict kept between ticks; the lines are rebuilt only
@@ -532,19 +588,20 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
     t0 = time.perf_counter()
     p, p_pts_grid, prior, parts = pre
     start, goal = np.asarray(start[:2], float), np.asarray(goal[:2], float)
+    rs = reading_sites(readings, foot.left + foot.right)       # ToF readings shape lines too
     sig = hash(tuple((len(o["xy"]), round(float(o.get("p", 0)), 3), np.asarray(o["xy"], float).round(4).tobytes())
-                     for o in objects if o.get("kind") not in NOT_SITES))
+                     for o in list(objects) + rs if o.get("kind") not in NOT_SITES))
     if cache is not None and cache.get("sig") == sig:
         X, adj, polys, info = cache["X"], cache["adj"], cache["polys"], dict(cache["info"], lines_ms=0)
     else:
-        polys, n_sites, info = lines(sp, objects, foot, fl, sigma_of)
+        polys, n_sites, info = lines(sp, list(objects) + rs, foot, fl, sigma_of)
         X, adj = graph(polys)
         info = dict(info, sites=n_sites, vertices=len(X))
         if cache is not None:
             cache.clear()                   # the lattice fit check too: it belongs to the old obstacles
             cache.update(sig=sig, X=X, adj=adj, polys=polys, info=info)
-    ch = Chance(sp, objects, foot, fl, parts, sigma_of)
-    # the lattice over open floor: points where the body fits at one heading of eight at least
+    ch = Chance(sp, objects, foot, fl, parts, sigma_of, readings=list(readings))
+    # the lattice over open floor: points where the body can turn on the spot
     lo, cell = ch.lo, sp["cell"]
     span = np.array([sp["nx"], sp["ny"]]) * cell
     gx, gy = np.arange(LATTICE / 2, span[0], LATTICE), np.arange(LATTICE / 2, span[1], LATTICE)
@@ -554,8 +611,11 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
     if cache is not None and cache.get("sig") == sig and "fits" in cache and len(cache["fits"]) == len(L):
         fits = cache["fits"]
     else:
+        # only where the body can turn freely (clear at all 8 headings): where it fits at some
+        # headings only, obstacles constrain it and the route must follow the equal-chance
+        # lines there (lattice pieces cut across the jar / box 1 gap at the wrong heading, 9 Dec)
         lp, _ = ch.rings(L, 8)
-        fits = lp.min(1) < 0.5
+        fits = lp.max(1) < 0.5
         if cache is not None:
             cache["fits"] = fits
     li = -np.ones(len(L), int)
@@ -594,6 +654,8 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
     se = Search(ch, Xa, start, r_robot, turn_m, free_rad)
     se.offline = {S, T}
     se.free = lat
+    if debug is not None:                   # internals, for offline checks
+        debug.update(Xa=Xa, adj=adj, se=se, n=n, S=S, T=T)
     # the goal itself: clear at some heading?
     hs = np.linspace(-np.pi, np.pi, 72, endpoint=False)
     gp, _ = ch.at(np.repeat(goal[None], len(hs), 0), hs)
@@ -633,12 +695,26 @@ def plan(sp, start, goal, objects, foot, fl, pre, yaw=None, turn_m=0.0, free_rad
     while st[-1] != (S, -1):
         st.append(came[st[-1]])
     route = [s[0] for s in reversed(st)]
-    route = _straighten(se, route, yaw, turn_m, free_rad)
+    # line points in a gap (the body fits along the line there but not across it) are kept
+    # where they are: through a gap the line is the only safe heading, and straightening and
+    # sliding had cut the jar / box 1 gap at -95 deg instead (9 Dec). Pinning every point where
+    # the body could not spin on the spot held the route to a junction past the gap as well.
+    tight = set()
+    ks = [k for k in range(1, len(route) - 1) if route[k] < n]
+    if ks:
+        h = np.array([np.arctan2(*(Xa[route[k + 1]] - Xa[route[k - 1]])[::-1]) for k in ks])
+        xy = np.repeat(Xa[[route[k] for k in ks]], 2, 0)
+        pp, _ = ch.at(xy, np.stack([h + np.pi / 2, h - np.pi / 2], 1).ravel())
+        tight = {route[k] for k, q in zip(ks, pp.reshape(-1, 2)) if q.max() >= 0.5}
+    if debug is not None:
+        debug["gap"] = sorted(tight)
+        debug["route"] = list(route)
+    route = _straighten(se, route, yaw, turn_m, free_rad, pinned=tight)
     cost = _route_cost(se, route, yaw, turn_m, free_rad)[0]
     seg = [float(np.linalg.norm(Xa[b_] - Xa[a_])) for a_, b_ in zip(route[:-1], route[1:])]
     on = [w for w, a_, b_ in zip(seg, route[:-1], route[1:]) if a_ < n and b_ < n]
     on_lines = sum(on) / max(sum(seg), 1e-9)
-    P = Xa[route]
+    P = _nudge(ch, Xa[route], yaw, start, r_robot, turn_m, free_rad, fixed=[v in tight for v in route])
     dense = [P[0]]
     for a, b in zip(P[:-1], P[1:]):
         m = max(1, int(np.ceil(np.linalg.norm(b - a) / sp["cell"])))
@@ -671,7 +747,7 @@ def _route_cost(se, route, yaw, turn_m, free_rad):
     return cost, any(b for _, b in pcs) or any(b for _, b in tns), worst
 
 
-def _straighten(se, route, yaw, turn_m, free_rad, span=30):
+def _straighten(se, route, yaw, turn_m, free_rad, span=30, pinned=()):
     """Skip vertices where a straight piece is clear, no dearer (turns included), and no riskier
     at its worst than the stretch of line it replaces. Without the last, a shortcut ran 0.8 cm
     past an obstacle where the lines kept their distance (9 Dec): a near miss at 1.3 cm spread
@@ -680,7 +756,12 @@ def _straighten(se, route, yaw, turn_m, free_rad, span=30):
     i = 0
     while i < len(route) - 1:
         nxt = i + 1
-        for j in range(min(len(route) - 1, i + span), i + 1, -1):
+        top = min(len(route) - 1, i + span)
+        for q in range(i + 1, top):          # never skip a pinned point
+            if route[q] in pinned:
+                top = q
+                break
+        for j in range(top, i + 1, -1):
             prev = out[-2] if len(out) >= 2 else None
             new = ([prev] if prev is not None else []) + [route[i], route[j]] + ([route[j + 1]] if j + 1 < len(route) else [])
             old = ([prev] if prev is not None else []) + route[i:j + 1] + ([route[j + 1]] if j + 1 < len(route) else [])
@@ -728,3 +809,81 @@ def route_cost(ch, xy, yaw, turn_m, free_rad, start, r_escape):
     return dict(cost=float(cost), length=float(np.sum(np.linalg.norm(np.diff(V, axis=0), axis=1))),
                 turn_deg=float(np.degrees(abs(_ang(yaw, h0)))) if yaw is not None else 0.0,
                 max_p=float(worst), blocked_at=at)
+
+
+NUDGE_STEPS = (0.04, 0.02, 0.01)    # bend points slid 4, then 2, then 1 cm: below the lattice's 10 cm
+
+
+def _local(ch, cands, start, r_escape, turn_m, free_rad):
+    """For each candidate (h_in, a, b, c, h_out): turn at a from h_in onto a->b, piece a->b,
+    turn at b, piece b->c, turn at c onto h_out (h_in / h_out None: no turn there). One batch
+    for all. Returns (cost, blocked, worst map chance) per candidate."""
+    XY, TH, G, kind, owner, cen = [], [], [], [], [], []
+    g = 0
+
+    def piece(p, q, ci):
+        nonlocal g
+        L = float(np.linalg.norm(q - p))
+        if L < 1e-9:
+            return
+        n = max(1, int(np.ceil(L / SAMPLE)))
+        t = (np.arange(n) + 0.5) / n
+        XY.append(p + (q - p) * t[:, None]); TH.append(np.full(n, np.arctan2(q[1] - p[1], q[0] - p[0])))
+        G.append(g + np.arange(n)); kind.extend([("p", L / n)] * n); owner.extend([ci] * n); cen.extend(XY[-1]); g += n
+
+    def turn(at_, h0, h1, ci):
+        nonlocal g
+        if h0 is None or h1 is None:
+            return
+        d = _ang(h0, h1)
+        n = max(1, int(np.ceil(abs(d) / SWEEP_STEP)))
+        XY.append(np.repeat(at_[None], n + 1, 0)); TH.append(h0 + d * np.arange(n + 1) / n)
+        G.append(np.full(n + 1, g)); kind.append(("t", turn_m * max(0.0, abs(d) - free_rad))); owner.append(ci); cen.append(at_); g += 1
+
+    hd = lambda p, q: float(np.arctan2(q[1] - p[1], q[0] - p[0]))
+    for ci, (h_in, a, b, c, h_out) in enumerate(cands):
+        turn(a, h_in, hd(a, b), ci); piece(a, b, ci); turn(b, hd(a, b), hd(b, c), ci); piece(b, c, ci)
+        turn(c, hd(b, c), h_out, ci)
+    pp, pa = ch.at(np.concatenate(XY), np.concatenate(TH), np.concatenate(G), g)
+    esc = np.linalg.norm(np.asarray(cen) - start, axis=1) <= r_escape
+    out = [[0.0, False, 0.0] for _ in cands]
+    for k in range(g):
+        ci, (kd, w) = owner[k], kind[k]
+        out[ci][0] += w / max(1.0 - min(pa[k], 0.999), 1e-6)
+        if not esc[k]:
+            out[ci][1] |= bool(pp[k] >= 0.5)
+            out[ci][2] = max(out[ci][2], float(pp[k]))
+    return [tuple(o) for o in out]
+
+
+def _nudge(ch, P, yaw, start, r_escape, turn_m, free_rad, passes=2, fixed=None):
+    """Slide each bend point (not the start or goal) 4, 2, then 1 cm in 8 directions while that
+    makes the route cheaper, blocks nothing, and brings the body no nearer an obstacle than
+    before (or stays under NEAR_OK). A* bends only at line vertices and the 10 cm lattice; on
+    a 5 cm lattice the route to tonight's goal was 1.60 m against 1.69, but took 40 s."""
+    P = np.array(P, float)
+    if len(P) < 3:
+        return P
+    dirs = np.array([[np.cos(a), np.sin(a)] for a in np.arange(8) * np.pi / 4])
+    hd = lambda p, q: float(np.arctan2(q[1] - p[1], q[0] - p[0]))
+    for _ in range(passes):
+        moved = False
+        for step in NUDGE_STEPS:
+            for k in range(1, len(P) - 1):
+                if fixed is not None and fixed[k]:
+                    continue
+                h_in = yaw if k - 1 == 0 else hd(P[k - 2], P[k - 1])
+                h_out = hd(P[k + 1], P[k + 2]) if k + 2 < len(P) else None
+                cands = [(h_in, P[k - 1], P[k] + d, P[k + 1], h_out) for d in np.vstack([[0, 0], dirs * step])]
+                res = _local(ch, cands, start, r_escape, turn_m, free_rad)
+                c0, b0, w0 = res[0]
+                best = None
+                for d, (c, b, w) in zip(np.vstack([[0, 0], dirs * step])[1:], res[1:]):
+                    if not b and c < c0 - 1e-4 and w <= max(w0, NEAR_OK) + 1e-9 and (best is None or c < best[0]):
+                        best = (c, d)
+                if best is not None:
+                    P[k] = P[k] + best[1]
+                    moved = True
+        if not moved:
+            break
+    return P

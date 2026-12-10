@@ -112,7 +112,8 @@ function makePanel(id, title) {
   const focus = el(`<button class="iconbtn" title="Show this view large">⤢ Focus</button>`);
   focus.onclick = () => { st.main = id; localStorage.setItem("hq.main", id); placePanels(); };
   const layers = el(`<button class="iconbtn" title="Choose the layers drawn; descriptions per layer">Layers ▾</button>`);
-  layers.onclick = e => { e.stopPropagation(); openMenu(P, id === "map" ? "map" : "cam"); };
+  // the same button closes the menu again
+  layers.onclick = e => { e.stopPropagation(); if (menuEl && menuEl._btn === layers) closeMenu(); else openMenu(P, id === "map" ? "map" : "cam", layers); };
   P.tools.append(layers, focus); P.focusBtn = focus;
   return P;
 }
@@ -135,17 +136,22 @@ function placePanels() {
 let menuEl = null;
 function closeMenu() { menuEl?.remove(); menuEl = null; }
 addEventListener("click", e => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); });
-function openMenu(P, kind) {
+function openMenu(P, kind, btn = menuEl?._btn) {
   closeMenu();
   const L = kind === "map" ? MAP_LAYERS : CAM_LAYERS;
   menuEl = el(`<div class="menu"><h4>${kind === "map" ? "Map layers" : "Camera overlays"} <span class="lbl">${st.mode === "dev" ? "developer" : "mission"} view</span></h4></div>`);
   for (const l of L.filter(l => !l.only || l.only === (st.mode === "dev" ? "dev" : "mission"))) {
     const row = el(`<label><input type="checkbox" ${layerOn(kind, l.key) ? "checked" : ""}><i style="background:${l.c}"></i>
       <span>${esc(l.label)}<small>${esc(l.d)}</small></span></label>`);
-    $("input", row).onchange = e => { setLayer(kind, l.key, e.target.checked); applyLayers(); if (l.group) openMenu(P, kind); };
+    $("input", row).onchange = e => { setLayer(kind, l.key, e.target.checked); applyLayers(); if (l.group) openMenu(P, kind, btn); };
     menuEl.append(row);
   }
-  P.el.style.position = "relative"; P.el.append(menuEl);
+  // on the page, not inside the pane: a small pane clipped the list (its overflow is hidden)
+  menuEl._btn = btn;
+  const r = btn ? btn.getBoundingClientRect() : P.el.getBoundingClientRect();
+  Object.assign(menuEl.style, { position: "fixed", top: `${r.bottom + 4}px`, right: `${Math.max(4, innerWidth - r.right)}px`,
+                                maxHeight: `${Math.max(120, innerHeight - r.bottom - 12)}px` });
+  document.body.append(menuEl);
 }
 function legendHTML(kind) {
   const L = kind === "map" ? MAP_LAYERS : CAM_LAYERS, ff = L.find(l => l.group && layerOn(kind, l.key));
@@ -1103,6 +1109,7 @@ const SOURCES = [
   ["corners", "Camera obstacles", "corner clusters", ["obstacles"]],
   ["blankets", "Blankets", "solid, fog, spikes, outside the room", ["blankets"]],
   ["tof", "Time-of-flight", "readings", ["tofwall", "beam"]],
+  ["fog", "Fog as a hazard", "space nothing has seen at even odds; off: planned as clear, the time-of-flight sensor finds out on the way", ["blankets"]],
   ["unknown", "Unknown-space guess", "unseen space as likely occupied", ["fog", "unseen"]],
   ["graph", "Equal-chance graph", "routes along lines of equal hit chance between obstacles, a 10 cm lattice across open floor; off: the grid search", ["lines"]],
 ];

@@ -83,6 +83,8 @@ class ToFMap:
         self.n_repeat = 0        # readings skipped as repeats from the same pose
         self.changes = {}        # since take_changes: method -> list of (x, y, z)
         self.counts = {}         # since take_changes: method -> count (for changes without positions)
+        self.empty = set()       # cells proven empty: the robot stood or drove there, or a beam passed
+                                 # through to a reading beyond (clear_objects); a later hit takes a cell back
 
     def take_changes(self):
         ch, n = self.changes, self.counts
@@ -155,12 +157,19 @@ class ToFMap:
                                       t=now, d_mm=int(round(1000 * d)), sigma=float(sigma),
                                       origin=(float(o[0]), float(o[1])), heading=heading, motion=motion))
         for k in hk:
+            self.empty.discard((int(I[k]), int(J[k])))
             c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0, None, None])
             c[0] += 1
             c[2] += z[k]
             c[3] = max(c[3], sigma)
             c[4], c[5] = now, int(round(1000 * d))
             hits_pts.append((X[k], Y[k], z[k]))
+        # proven empty for the planner (clear_objects): the first return is the nearest thing
+        # anywhere in the sensor's whole field, so everything nearer in the full 25 deg cone
+        # is clear, not only the 6 deg core the misses count over (that cleared a 3 cm strip
+        # down a 20 cm gap, 10 Dec)
+        wide = (along > 0) & (rr <= r_free) & (np.abs(across) <= along * self.tan_hit - sigma - self.cell / 2)
+        self.empty.update(zip(I[wide].tolist(), J[wide].tolist()))
         for k in np.nonzero(miss)[0]:
             c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0, None, None])
             c[1] += 1
@@ -172,6 +181,46 @@ class ToFMap:
         self._note("tof_miss", weaker)
         self.counts["tof_free"] = self.counts.get("tof_free", 0) + n_free
         return True
+
+    def _body_cells(self, xy, yaw, size_m, sigma):
+        L, W = size_m[:2]
+        hl, hw = L / 2 - sigma - self.cell / 2, W / 2 - sigma - self.cell / 2
+        if hl <= 0 or hw <= 0:
+            return np.zeros(0, int), np.zeros(0, int)
+        r = np.hypot(hl, hw)
+        I, J, X, Y = self._grid(xy[0] - r, xy[0] + r, xy[1] - r, xy[1] + r)
+        dx, dy = X - xy[0], Y - xy[1]
+        c_, s_ = np.cos(yaw), np.sin(yaw)
+        inside = (np.abs(dx * c_ + dy * s_) <= hl) & (np.abs(-dx * s_ + dy * c_) <= hw)
+        return I[inside], J[inside]
+
+    def occupied(self, xy, yaw, size_m, sigma=0.0):
+        """The robot is here now, driving or not: the cells under its body are empty of
+        anything else (shrunk by its position noise). Every tick; only marks cells empty."""
+        I, J = self._body_cells(xy, yaw, size_m, sigma)
+        self.empty.update(zip(I.tolist(), J.tolist()))
+
+    def clear_objects(self, objs):
+        """Planner objects with every point in a proven-empty cell removed (objects left with
+        no points dropped). Where the robot has been, or a beam passed on to a wall beyond,
+        nothing stands, whatever the cameras' map says: new evidence overrides old (10 Dec:
+        the box 1 / coffee jar gap closed up as the robot reached it, with a ToF wall at its
+        far end proving the passage empty)."""
+        if not self.empty:
+            return objs, 0
+        out, n = [], 0
+        for o in objs:
+            xy = np.asarray(o["xy"], float).reshape(-1, 2)
+            if not len(xy):
+                out.append(o); continue
+            ij = np.floor(xy / self.cell).astype(int)
+            keep = np.array([(a, b) not in self.empty for a, b in ij.tolist()], bool)
+            n += int((~keep).sum())
+            if keep.all():
+                out.append(o)
+            elif keep.any():
+                out.append(dict(o, xy=xy[keep]))
+        return out, n
 
     def body(self, xy, yaw, size_m, sigma=0.0, motion=None, src=None):
         """The robot's body at this pose (length, width): its cells hold nothing else.
@@ -196,6 +245,7 @@ class ToFMap:
         inside = (np.abs(dx * c_ + dy * s_) <= hl) & (np.abs(-dx * s_ + dy * c_) <= hw)
         weaker = []
         for k in np.nonzero(inside)[0]:
+            self.empty.add((int(I[k]), int(J[k])))
             c = self.cells.setdefault((I[k], J[k]), [0, 0, 0.0, 0.0, None, None])
             c[1] += 1
             if c[0] > 0:

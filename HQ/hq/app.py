@@ -651,7 +651,7 @@ def run(cfg, debug=False, fixed=False, record=False, hull=False, replay=None, sp
     # corner-cluster obstacles, the blankets, the time-of-flight readings, and the guess for
     # columns nothing has seen (off with blankets: their fog already stands for unseen space)
     # graph: routes along lines of equal hit chance (chance_graph); off: the grid search (planner.plan)
-    plan_src = dict(corners=True, blankets=bool(blankets), tof=True, unknown=not blankets, graph=True)
+    plan_src = dict(corners=True, blankets=bool(blankets), tof=True, unknown=not blankets, graph=True, fog=False)
     blanket_map = None
     if blankets:                # blankets fired from the robot on a background edge map (blankets.py)
         from .blankets import BlanketMap
@@ -752,8 +752,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
         tofmap = ToFMap(cfg)
     change_log = [] if change_log is None else change_log
     from . import provenance
-    plan_log = planner.PlanLog()     # why the plan changed, when it did
     graph_cache = {}                 # the equal-chance lines, kept while the obstacles stay the same
+    from .spans import Timings, span
     tm = Timings()                   # stage -> method times over the last ticks (spans.py)
     plan_log = planner.PlanLog()     # why the plan changed, when it did
     tof_skipped = [0]                # ToF readings not mapped: the robot moved around them
@@ -917,7 +917,7 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
             lc.set_may_move(d_["may_move"])
         # --- which sources the planner uses, from the dashboard ---
         if plan_src is None:
-            plan_src = dict(corners=True, blankets=blanket_map is not None, tof=True, unknown=blanket_map is None, graph=True)
+            plan_src = dict(corners=True, blankets=blanket_map is not None, tof=True, unknown=blanket_map is None, graph=True, fog=False)
         for d_ in server.take_posts("/sources"):
             for k_, v_ in d_.items():
                 if k_ in plan_src and (k_ != "blankets" or blanket_map is not None):
@@ -974,6 +974,8 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                         dyn.add_robot_box(now, robot["centre"], robot["yaw"], body_m, rsig)
                         tofmap.body(robot["centre"][:2], robot["yaw"], body_m, rsig,
                                     motion=auto.n_bursts if auto is not None else None, src=list(corners))
+                with span("robot body: space proven empty"):
+                    tofmap.occupied(robot["centre"][:2], robot["yaw"], body_m, rsig)
                 if tof_rx is not None and near:
                     from .tof import sensor_ray
                     d_full = float(np.median([r["d"] for r in near])) / 1000
@@ -1081,9 +1083,36 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                 # (tofmap.reading_objects): measured from the robot itself, so placed
                 # relative to it within the robot's position noise
                 rdg = tofmap.reading_objects() if plan_src["tof"] else []
+                # where the robot has been, and where its beam passed on to a reading beyond,
+                # nothing stands: those points leave every obstacle (tofmap.clear_objects)
+                with span("space proven empty overrides the map"):
+                    objs, n_cleared = tofmap.clear_objects(objs)
+                if not plan_src.get("fog", False):
+                    # fog (space nothing has seen) planned as clear: the route goes through it and
+                    # the time-of-flight sensor finds out on the way, re-planning on what it hits.
+                    # Counted at even odds, fog turned most of the floor both cameras see red (10 Dec)
+                    # Only unseen space: blankets' low parts and low spikes are seen things (marked
+                    # fog for their height) under the sensor's 17 cm, which it would never find
+                    objs = [o for o in objs if o.get("kind") not in ("fog", "outside_room")]
                 Pp, prob, ps = np.zeros((0, 3)), np.zeros(0), np.zeros(0)
                 with span("hit chance per column"):
                     hazard = planner.hit_chance(sp, Pp, prob, ps, r_robot, objs, readings=rdg, foot=robot_foot)
+                if os.environ.get("HQ_DUMP"):          # offline checks: this tick's planner inputs
+                    import pickle
+                    lo_, hi_ = float(os.environ.get("HQ_DUMP_FROM", "-inf")), float(os.environ.get("HQ_DUMP_TO", "inf"))
+                    path_ = os.environ["HQ_DUMP"]
+                    if os.path.isdir(path_):
+                        path_ = os.path.join(path_, f"tick_{now:.2f}.pkl")
+                    near_ = os.environ.get("HQ_DUMP_NEAR")      # "x,y,r": only with the robot within r of (x, y)
+                    if near_ and robot is not None:
+                        nx_, ny_, nr_ = map(float, near_.split(","))
+                        lo_ = lo_ if np.hypot(robot["centre"][0] - nx_, robot["centre"][1] - ny_) <= nr_ else np.inf
+                    gap_ = float(os.environ.get("HQ_DUMP_EVERY", "0"))   # s between dumps
+                    if lo_ <= now <= hi_ and now - globals().get("_last_dump", -np.inf) >= gap_:
+                      globals()["_last_dump"] = now
+                      with open(path_, "wb") as f_:
+                        pickle.dump(dict(sp=sp, objs=objs, rdg=rdg, robot=robot, t=now, foot=robot_foot, ref_xy=ref_xy,
+                                         hazard=hazard, goal=None if auto is None else auto.goal), f_)
                 if auto is not None and auto.goal is not None:
                     # --- plan to the clicked goal on this map, and drive one step along it.
                     # Turning costs what the robot's own bursts show it costs (AutoDrive) ---
@@ -1096,12 +1125,20 @@ def _loop(cfg, debug, cams, lc, streams, bgs, rg, lo, hi, dyn, det, tcfg, tof_rx
                             try:
                                 plan = chance_graph.plan(sp, ref_xy, auto.goal, objs, robot_foot, planner.free_low(sp),
                                                          hazard, yaw=robot["yaw"], turn_m=tmr, free_rad=auto.turn,
-                                                         r_robot=r_robot, cache=graph_cache)
+                                                         r_robot=r_robot, cache=graph_cache, readings=rdg)
                                 s_["n"] = plan.get("expanded")
                             except Exception as e:        # never take the loop down: the grid search runs
                                 print(f"equal-chance graph failed: {e!r}; grid search instead")
                                 plan = dict(path=None, status=f"equal-chance graph failed: {e!r}")
-                    if plan is None or plan.get("path") is None:
+                    # The grid search runs only with the graph switched off, or when the graph
+                    # search crashed. When the graph finds no way, the robot waits for more
+                    # evidence: the grid search knows nothing of the lines, turns in 45 deg steps
+                    # and returns a route even when every route is blocked, and its route ran the
+                    # robot into the coffee jar (10 Dec, 06:00 run)
+                    graph_said_no = plan is not None and plan.get("path") is None and "failed" not in plan["status"]
+                    if graph_said_no:
+                        plan["planner"] = "graph"
+                    elif plan is None or plan.get("path") is None:
                         why = None if plan is None else plan["status"]
                         lines_ = None if plan is None else plan.get("graph")
                         with span("A* search") as s_:
