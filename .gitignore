@@ -5,6 +5,7 @@
 !/README.md
 !/HQ/
 !/CamStream/
+!/presentation-video/
 
 # Wi-Fi and OTA passwords: never committed (copy secrets.example.h to secrets.h)
 secrets.h
