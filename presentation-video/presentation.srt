@@ -1,0 +1,244 @@
+1
+00:00:00,000 --> 00:00:07,647
+This little robot is driving round a box it has never seen before.
+
+2
+00:00:07,647 --> 00:00:10,000
+Nobody is steering it.
+
+3
+00:00:10,000 --> 00:00:14,941
+The robot has no map of the room, and no camera of its own.
+
+4
+00:00:14,941 --> 00:00:16,000
+The question was:
+
+5
+00:00:16,000 --> 00:00:19,882
+can two cheap Wi-Fi cameras on the wall watch a room,
+
+6
+00:00:19,882 --> 00:00:22,000
+work out where the obstacles are,
+
+7
+00:00:22,000 --> 00:00:24,823
+and guide a robot from A to B,
+
+8
+00:00:24,823 --> 00:00:26,941
+with no calibration step at all?
+
+9
+00:00:26,941 --> 00:00:31,882
+If so, a city's CCTV could guide delivery robots that never film anyone themselves.
+
+10
+00:00:31,882 --> 00:00:35,764
+The system is a star-topology network on one Wi-Fi access point,
+
+11
+00:00:35,764 --> 00:00:39,647
+with a laptop as the hub doing all of the computing.
+
+12
+00:00:39,647 --> 00:00:43,882
+Two ESP32-CAM cameras, 800 by 600 pixels, run from USB power banks.
+
+13
+00:00:43,882 --> 00:00:49,176
+Once a second, the laptop asks both for a still picture at the same moment.
+
+14
+00:00:49,176 --> 00:00:53,058
+The robot is a two-wheel kit car with a third ESP32,
+
+15
+00:00:53,058 --> 00:00:57,647
+and a time-of-flight sensor that measures the distance ahead twenty-one times a second.
+
+16
+00:00:57,647 --> 00:01:04,000
+Each drive command over UDP has its own time limit, so if the Wi-Fi drops, the robot stops,
+
+17
+00:01:04,000 --> 00:01:08,588
+and the robot also stops itself if anything is closer than fifteen centimetres.
+
+18
+00:01:08,588 --> 00:01:12,117
+The parts cost eighty-three pounds fifty, mostly the robot kit.
+
+19
+00:01:12,117 --> 00:01:17,058
+The robot carries an ArUco marker, a printed square pattern, at a known height,
+
+20
+00:01:17,058 --> 00:01:24,117
+so the laptop finds the robot by following the ray from a camera through the marker down to that height.
+
+21
+00:01:24,117 --> 00:01:29,764
+Instead of a calibration step, the cameras work out their own positions while the robot drives.
+
+22
+00:01:29,764 --> 00:01:33,294
+Each time the robot stops, both cameras record the marker,
+
+23
+00:01:33,294 --> 00:01:38,588
+and a bundle adjustment solves for both cameras and every stop of the robot together,
+
+24
+00:01:38,588 --> 00:01:42,470
+using corners in the room that both cameras see as well.
+
+25
+00:01:42,470 --> 00:01:48,470
+Both cameras were placed to within five centimetres after a median of about eight minutes of driving.
+
+26
+00:01:48,470 --> 00:01:51,647
+For obstacles, the laptop detects edges in both pictures.
+
+27
+00:01:51,647 --> 00:01:58,352
+For a flat plane at a given height, one camera's pixels map onto the other's in a fixed way,
+
+28
+00:01:58,352 --> 00:02:03,647
+so each short piece of edge is tested at every height up to sixty centimetres,
+
+29
+00:02:03,647 --> 00:02:09,294
+and given the height where the piece lines up with an edge in the other picture.
+
+30
+00:02:09,294 --> 00:02:15,647
+A control test on shifted edges set the threshold, and about eighty-seven percent of kept edges are real.
+
+31
+00:02:15,647 --> 00:02:20,941
+Space hidden behind those edges from the robot and from both cameras counts as solid;
+
+32
+00:02:20,941 --> 00:02:26,941
+space that neither camera can see, but that is not behind anything from the robot, is fog.
+
+33
+00:02:26,941 --> 00:02:30,823
+Each two-centimetre square of floor gets a chance of being occupied:
+
+34
+00:02:30,823 --> 00:02:33,294
+one for solid, a half for fog,
+
+35
+00:02:33,294 --> 00:02:38,588
+and from the distance sensor, higher where readings end and lower where readings pass through.
+
+36
+00:02:38,588 --> 00:02:44,235
+The planner draws lines where the robot's body is equally likely to hit two neighbouring obstacles,
+
+37
+00:02:44,235 --> 00:02:48,823
+which are the safest paths between them, and A-star searches along those lines.
+
+38
+00:02:48,823 --> 00:02:54,823
+Each step costs its length divided by the chance the step is clear, so fog costs double.
+
+39
+00:02:54,823 --> 00:03:01,176
+The robot drives for a third of a second, then waits for a picture taken after it stopped,
+
+40
+00:03:01,176 --> 00:03:05,058
+because pictures often reach the laptop five to twenty seconds late.
+
+41
+00:03:05,058 --> 00:03:10,951
+This is the most successful run, on the ninth of December.
+
+42
+00:03:10,951 --> 00:03:17,380
+The goal was the A4 sheet sixty-seven centimetres away, past two boxes.
+
+43
+00:03:17,380 --> 00:03:25,951
+Both cameras placed themselves during the run, and this run still used the earlier grid planner.
+
+44
+00:03:25,951 --> 00:03:35,058
+After sixteen minutes of short bursts, the robot stopped eleven centimetres from the centre of the sheet.
+
+45
+00:03:35,058 --> 00:03:38,235
+The robot touched the coffee jar near the end.
+
+46
+00:03:38,235 --> 00:03:43,882
+The jar is partly see-through and both cameras saw the jar from almost the same direction,
+
+47
+00:03:43,882 --> 00:03:49,529
+so a camera on the other side of the room would have mapped the jar properly.
+
+48
+00:03:49,529 --> 00:03:54,823
+Most of this came from trying something, watching the robot fail, and changing one part.
+
+49
+00:03:54,823 --> 00:04:00,117
+In a classroom the cameras were only sixteen centimetres apart, too close to measure depth.
+
+50
+00:04:00,117 --> 00:04:05,411
+In the lab, calibrating from thirty-five robot stops worked, but was still a calibration step.
+
+51
+00:04:05,411 --> 00:04:11,764
+Comparing pictures with a photo of the empty room made objects about twice their real size in simulation,
+
+52
+00:04:11,764 --> 00:04:16,352
+and matching corners found only thirty-one of the eighty-four corners of the boxes.
+
+53
+00:04:16,352 --> 00:04:22,705
+Streamed video gave the two cameras pictures from different moments and overheated them, so I switched to stills.
+
+54
+00:04:22,705 --> 00:04:28,705
+The wheels were first wired the wrong way round, and one run ended on a flat battery.
+
+55
+00:04:28,705 --> 00:04:33,647
+Turning was priced twenty times too cheaply, so the robot turned back and forth,
+
+56
+00:04:33,647 --> 00:04:39,647
+and the first planner couldn't use a twenty-centimetre gap that the robot fits only at fifty degrees.
+
+57
+00:04:39,647 --> 00:04:43,882
+It works, but slowly: the robot moved about once every thirty seconds.
+
+58
+00:04:43,882 --> 00:04:48,117
+The pictures never leave the laptop, which is the point for privacy,
+
+59
+00:04:48,117 --> 00:04:50,941
+but the drive commands are not authenticated yet.
+
+60
+00:04:50,941 --> 00:04:57,180
+All the code and data are on GitHub at this link.
+
+61
+00:04:57,180 --> 00:04:58,882
+Thanks for watching.
+
