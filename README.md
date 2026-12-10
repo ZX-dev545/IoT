@@ -16,9 +16,9 @@ its time-of-flight sensor corrects the map as it drives.
 
 Wi-Fi credentials are not in the repo: copy each `secrets.example.h` to `secrets.h` and fill it in.
 
-## For examiners: running without hardware
+## Simulated: running without the hardware
 
-Everything below runs on a laptop with Python 3.11, with no cameras or robot.
+This runs on a laptop with Python 3.11, with no cameras or robot.
 
 ```
 cd HQ
@@ -46,7 +46,7 @@ chosen from the Layers menu on each view. Clicking the floor sets a goal.
 The recordings of the real runs (camera frames and per-tick logs, several hundred MB each)
 are not in the repo. The presentation video and the report show them.
 
-## For users: running with the hardware
+## "Live": running with the hardware
 
 1. **Cameras.** Flash [CamStream/](CamStream/) to each ESP32-CAM (Board "AI Thinker
    ESP32-CAM", PSRAM on), with the Wi-Fi details in `secrets.h`. Mount the two cameras
@@ -74,6 +74,4 @@ Claude Opus 5.5 (Anthropic), used through [Claude Code](https://claude.com/claud
 assisted with this project: writing and debugging parts of the hub software, version
 control of software, visualising data from the recorded logs, producing figures and
 diagrams, and drafting outlines for the report, managing of references and citations,
-appendices, and making language more concise. All design decisions, experiments,
-hardware, and the final wording are the author's own; AI-generated figures are
-attributed in their captions.
+appendices, and making language more concise.
