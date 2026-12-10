@@ -38,6 +38,12 @@ main { display: grid; gap: 0; padding: var(--gap); min-height: 0; min-width: 0;
 #strip { grid-area: strip; min-height: 0; min-width: 0; display: grid; gap: 0;
   grid-template-columns: minmax(120px, var(--strip-a, 1fr)) var(--gap) minmax(120px, 1fr); }
 #strip > div { min-height: 0; min-width: 0; display: grid; }
+/* the camera views stacked, full width, in their own scrolling pane; their height (--cam-h)
+   set by the handle below them, with no upper limit */
+#strip { display: flex !important; flex-direction: column; gap: var(--gap); overflow-y: auto; overflow-x: hidden; }
+#strip > #slot-a, #strip > #slot-b { flex: none; height: var(--cam-h, 420px); }
+#strip > #g-strip { display: none; }
+#strip > #g-cam { flex: none; height: 12px; }
 #side { grid-area: side; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column;
   gap: var(--gap); padding-right: 2px; }
 #side > * { min-width: 0; flex: none; }

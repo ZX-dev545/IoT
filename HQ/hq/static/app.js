@@ -228,8 +228,8 @@ function setMapView(v) {
   st.mapView = v; localStorage.setItem("hq.mapView", v);
   for (const b of viewSeg.children) b.classList.toggle("on", b.dataset.v === v);
   ctlP.enabled = v === "3d"; ctlO.enabled = v === "top"; resizeMap();
-  mapP.hint.textContent = (v === "top" ? "drag: pan · scroll: zoom" : "drag: rotate · right-drag: pan · scroll: zoom") +
-    " · click: goal · right-click: stop";
+  mapP.hint.textContent = (v === "top" ? "drag: pan, scroll: zoom" : "drag: rotate, right-drag: pan, scroll: zoom") +
+    ", click: goal, right-click: stop";
 }
 for (const b of viewSeg.children) b.onclick = () => setMapView(b.dataset.v);
 let regionSize = 3;
@@ -577,7 +577,7 @@ function ensureCams(names) {
     cv.addEventListener("contextmenu", e => { e.preventDefault(); postGoal({ clear: true }); });
     cv.addEventListener("click", e => { const w = camToFloor(n, e); if (w) postGoal({ x: w[0], y: w[1] }); });
     P.legend.innerHTML = legendHTML("cam");
-    P.hint.textContent = "click: goal · right-click: stop";
+    P.hint.textContent = "click: goal, right-click: stop";
   }
   if (changed) placePanels();
 }
@@ -1125,8 +1125,8 @@ function blanketProgress(S) {
     bar = `<div class="lt-bar"><div class="bar"><div style="width:${(100 * f).toFixed(0)}%"></div></div></div>
       <div class="muted">Edge map ${have ? b.edge_map + 1 : 1}: ${b.job_s} s / ~${last} s</div>`;
   } else if (b.loading) bar = `<div class="muted">Edge map done; loading…</div>`;
-  else bar = `<div class="muted">${esc(b.status || "")}${b.frames != null && b.frames < 8 ? ` · ${b.frames}/8 frames` : ""}</div>`;
-  const now = have ? `<div><b>Edge map ${b.edge_map}</b> · ${Math.round(b.map_age_s / 60)} min old · ${b.objects} objects · ${b.solid_l} L solid · ${b.fog_l} L fog · ${b.spikes} spikes</div>`
+  else bar = `<div class="muted">${esc(b.status || "")}${b.frames != null && b.frames < 8 ? `, ${b.frames}/8 frames` : ""}</div>`;
+  const now = have ? `<div><b>Edge map ${b.edge_map}</b>: ${Math.round(b.map_age_s / 60)} min old, ${b.objects} objects, ${b.solid_l} L solid, ${b.fog_l} L fog, ${b.spikes} spikes</div>`
     : `<div class="status-line warn">Mapping: blankets not yet available. Driving starts after the first edge map.</div>`;
   return `<div class="blanket-prog">${now}${bar}</div>`;
 }
@@ -1295,6 +1295,10 @@ document.addEventListener("click", e => {
   drag("g-rows", (e, r) => set("--top-h", clamp(e.clientY - r.top - pad - 5, 120, r.height - 2 * pad - 110)), "--top-h");
   drag("g-strip", (e) => { const s = document.getElementById("strip").getBoundingClientRect();
     set("--strip-a", clamp(e.clientX - s.left - 5, 120, s.width - 130)); }, "--strip-a");
+  // the camera views' height: stacked in their own scrolling pane, so they may be taller than the window
+  drag("g-cam", (e) => { const a = document.getElementById("slot-a").getBoundingClientRect();
+    const n = document.getElementById("strip").classList.contains("single") ? 1 : 2;
+    set("--cam-h", Math.max(120, (e.clientY - a.top - 5 - (n - 1) * 10) / n)); }, "--cam-h");
 })();
 // The pane is rewritten on every update, so a click that spans a rewrite lands on an element
 // that no longer exists and is lost (8 Dec 2026: the "cameras may move" switch ignored clicks).
