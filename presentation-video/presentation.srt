@@ -239,10 +239,10 @@ so the robot turned back and forth,
 and the first planner couldn't use a twenty-centimetre gap that the robot fits only at fifty degrees.
 
 61
-00:04:45,666 --> 00:04:51,690
+00:04:48,000 --> 00:04:54,023
 All the code and data are on GitHub at this link.
 
 62
-00:04:51,690 --> 00:04:53,333
+00:04:54,023 --> 00:04:55,666
 Thanks for watching.
 
