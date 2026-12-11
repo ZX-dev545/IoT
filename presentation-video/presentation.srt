@@ -223,26 +223,26 @@ and matching corners found only thirty-one of the eighty-four corners of the box
 Streamed video gave the two cameras pictures from different moments and overheated them, so I switched to snapshots.
 
 57
-00:04:13,000 --> 00:04:18,666
-The wheels were first wired the wrong way round, and one run ended on a flat battery.
+00:04:13,000 --> 00:04:19,333
+The 3D model became worse after sunset, and the battery would often run out between runs, or sometimes during.
 
 58
-00:04:18,666 --> 00:04:25,000
+00:04:19,333 --> 00:04:25,666
 Turning was priced twenty times too low, because the planner counted distance in five-centimetre squares but turning in metres,
 
 59
-00:04:25,000 --> 00:04:27,333
+00:04:25,666 --> 00:04:27,999
 so the robot turned back and forth,
 
 60
-00:04:27,333 --> 00:04:33,000
+00:04:27,999 --> 00:04:33,666
 and the first planner couldn't use a twenty-centimetre gap that the robot fits only at fifty degrees.
 
 61
-00:04:48,000 --> 00:04:54,023
+00:04:48,666 --> 00:04:54,690
 All the code and data are on GitHub at this link.
 
 62
-00:04:54,023 --> 00:04:55,666
+00:04:54,690 --> 00:04:56,333
 Thanks for watching.
 
