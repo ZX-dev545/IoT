@@ -10,7 +10,7 @@ its time-of-flight sensor corrects the map as it drives.
 
 | Folder | What's in it |
 |---|---|
-| [HQ/](HQ/) | The laptop program (Python), robot firmware, simulations and tests, calibration data. Start with [HQ/README.md](HQ/README.md). |
+| [HQ/](HQ/) | The laptop program (Python), robot firmware, simulations and tests, calibration data. |
 | [CamStream/](CamStream/) | Firmware for the fixed cameras (based on Espressif's CameraWebServer example), streaming 800x600 MJPEG. |
 | [presentation-video/](presentation-video/) | The coursework presentation video. |
 
