@@ -10,3 +10,7 @@
 # Wi-Fi and OTA passwords: never committed (copy secrets.example.h to secrets.h)
 secrets.h
 __pycache__/
+
+# notes kept local only
+HQ/CLAUDE.md
+HQ/README.md

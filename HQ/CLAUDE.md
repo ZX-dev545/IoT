@@ -14,7 +14,7 @@ Coursework constraints (from `../SIOT_2026-27_Guide_CourseworkOutline_v1.1.pdf`)
 
 ## Hardware
 
-- **Fixed cameras (confirmed 18 Nov 2026):** AI-Thinker-style ESP32-CAMs on **ESP32-CAM-MB V1541** programmer bases, with an "HDF3M-811-V1 T" camera module (sensor probably OV3660; the serial log or the web UI will confirm). The earlier GOOUU ESP32-S3-CAM N16R8 boards are not used. Powered from USB power banks through the MB board.
+- **Fixed cameras (confirmed 18 Nov 2026):** AI-Thinker-style ESP32-CAMs on **ESP32-CAM-MB V1541** programmer bases, with an "HDF3M-811-V1 T" camera module (sensor OV2640, confirmed 10 Dec 2026). The earlier GOOUU ESP32-S3-CAM N16R8 boards are not used. Powered from USB power banks through the MB board.
 - **Camera firmware:** `../CamStream/CameraWebServer` (Espressif example). Streams at fixed **SVGA 800×600** (`set_framesize(s, FRAMESIZE_SVGA)` in the `.ino`), because the calibration only holds at one resolution. `board_config.h` selects `CAMERA_MODEL_AI_THINKER`. Arduino IDE: Board "AI Thinker ESP32-CAM", PSRAM enabled; the sketch's `partitions.csv` (3.75 MB app) fits the 4 MB flash.
   - Stream: `http://<ip>:81/stream` (MJPEG).
   - Sensor settings: `http://<ip>/control?var=…&val=…`.

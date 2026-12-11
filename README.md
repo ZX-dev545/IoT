@@ -52,8 +52,7 @@ are not in the repo. The presentation video and the report show them.
    ESP32-CAM", PSRAM on), with the Wi-Fi details in `secrets.h`. Mount the two cameras
    high up, both looking at the floor area.
 2. **Robot.** Flash the robot firmware from HQ: `python -m hq flash-robot --usb COMx` the
-   first time, then over Wi-Fi with `python -m hq flash-robot`. Details, wiring and the
-   time-of-flight sensor are in [HQ/README.md](HQ/README.md).
+   first time, then over Wi-Fi with `python -m hq flash-robot`.
 3. **Run HQ** from `HQ/`:
 
    ```

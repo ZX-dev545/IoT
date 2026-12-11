@@ -20,7 +20,7 @@ In `config.json`, set each camera's `host` (its IP, as printed on the serial mon
 ## Physical setup (these numbers come from simulation, see `tests/`)
 
 - **Mount the cameras high, about 2 m, looking down.** At shallow angles, foreshortening squashes the markers until they can't be decoded. A camera 1.3 m high and 2.4 m away sees the floor at about 33°.
-- **Robot marker: 90 mm, on a flat card deck** held on the kit's standoffs above the electronics. At f ≈ 616 px (SVGA, OV3660), a 45 mm marker covers about 9 px at 3 m, which is too few to decode. Set `marker_height_mm` to the deck's height above the floor.
+- **Robot marker: 90 mm, on a flat card deck** held on the kit's standoffs above the electronics. At f ≈ 616 px (SVGA, OV2640), a 45 mm marker covers about 9 px at 3 m, which is too few to decode. Set `marker_height_mm` to the deck's height above the floor.
 - **Matte obstacles that contrast with the floor.** Segmentation compares each frame against an empty-floor background image. An obstacle the same brightness as the floor goes missing from the mask, and carving then deletes real volume.
 
 ## Workflow
