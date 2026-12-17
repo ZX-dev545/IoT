@@ -1,5 +1,3 @@
-"""Sends fake VL53L1X UDP packets to HQ (port 5005), as the robot firmware does.
-Run alongside tests.fake_cams + `python -m hq --config tests/fake_config.json run`."""
 import json, socket, time
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 seq = 0

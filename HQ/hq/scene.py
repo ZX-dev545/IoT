@@ -1,33 +1,3 @@
-"""Scene evidence for placing the cameras: what the cameras can agree on besides the robot.
-
-The robot marker alone places a camera roughly: it is 8.5 cm across, so its tilt is poor
-(6 Dec 2026: cam1 placed from it put the floor sheet 12 cm above the floor, tilted 5 deg,
-while cam2 put it on the floor). Everything else in the room that both cameras see helps,
-if it can be matched. Generic matching (SIFT) fails here: the cameras look at the floor
-from headings 86 deg apart at 800x600, so the same patch looks different in each view
-(64 ratio-test matches, 7 consistent with the true geometry). What works instead:
-
-- The A4 sheet (sheet.py): fitted as a known pattern, so each of its black-square corners
-  is identified in each camera without any matching. Gives a camera's pose relative to the
-  sheet; two cameras that both see it are tied together through it.
-- Vertical edges (door frame, wall corners, radiator, box sides): each camera alone. The
-  plane through the camera and a vertical segment contains the world's vertical, which
-  fixes the camera's tilt and roll: exactly what the small marker gets worst. Which segments
-  are vertical is decided from the current pose and its uncertainty, then refined.
-- Corners both cameras agree on, on any surface: every plausible pair inside the epipolar
-  band the pose uncertainty allows is a candidate, and only those explained by the placement
-  that explains the most (corners, edges, vanishing points, the sheet) are used
-  (consensus.py). Ambiguous: none are used.
-
-Edges between two views alone can't help: any two viewing planes meet in some 3D line, so
-a matched pair of edges says nothing about where the cameras are. They help when they meet
-in a corner (counted as a corner), lie on a known object (the sheet's squares), or have a
-known direction (vertical).
-
-All of it is computed on each camera's median of recent frames: a moving robot or person
-vanishes from the median and noise drops, so the corners are steadier than in one frame.
-Work runs in a background thread; LiveCal takes the result when it is ready.
-"""
 import threading
 import time
 

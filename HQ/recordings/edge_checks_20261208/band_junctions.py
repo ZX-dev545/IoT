@@ -1,5 +1,3 @@
-"""Do fat edges end at junctions more often? Mean of 8 frames, sensitive LSD; junctions found
-and carried on, with thin segments vs with bands in place of their members."""
 import sys
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

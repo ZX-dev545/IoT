@@ -1,23 +1,3 @@
-"""Fat edges, and how high each edge is (8 Dec 2026).
-
-Floorboard grain, radiator fins, bed folds, a skirting board's top and bottom: in one picture,
-bands of short parallel edges a few pixels apart. They are real edges of small bodies, not
-noise, but one by one they are too short to end anywhere or to match between the cameras.
-Clustered, a band is one edge with a width: longer, and it ends where the band ends.
-
-Whether it stands up or lies on the floor is then for the cameras to say, not a rule: each
-edge (fat or thin) is matched to the other camera's along the epipolar lines and triangulated
-as the meeting of the two planes through each camera and its image line. Its height says what
-it is: ~0 is painted or lying on the floor (a sheet, a shadow, a floorboard), anything higher
-stands up.
-
-bands(): greedy clustering of parallel segments, closest first, a band never wider than
-max_width (so a field of fabric folds becomes several bands, not one 200 px blob).
-heights(): one-to-one matching by mutual epipolar coverage and the same brightness step
-across the edge in both pictures (same_face), triangulation, and the height
-at both ends of the part both cameras see. An edge whose best and second-best partners
-cover it about equally well but put it at different heights is left unknown.
-"""
 import numpy as np
 
 from .geometry import fundamental

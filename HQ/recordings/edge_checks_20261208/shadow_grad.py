@@ -1,6 +1,3 @@
-"""Gradient strength around the box (mean of 8 frames), smoothed at sigma 1, 2.5 and 5 px,
-each contrast-stretched: does the shadow's outline stand out from the floor grain at a coarser
-scale? Rows: sigma; columns cam1 | cam2."""
 import cv2, numpy as np, sys
 run, k, out = "recordings/20261208_170105", 300, sys.argv[1]
 CROP = {"cam1": (380, 280, 600, 420), "cam2": (430, 300, 640, 440)}

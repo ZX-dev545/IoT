@@ -1,6 +1,3 @@
-"""Are edge heights stable? Same poses, 8 windows of 8 frames (nothing moves). An edge's height
-is stable if, in the other windows, the same edge (both ends within 3 px in camera 1) is
-matched again at a height within 3 cm."""
 import sys, json
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

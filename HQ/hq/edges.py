@@ -1,4 +1,3 @@
-"""Line-segment detection and two-view matching under the epipolar constraint."""
 import numpy as np
 import cv2
 

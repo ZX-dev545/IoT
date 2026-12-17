@@ -1,9 +1,3 @@
-"""End-to-end test without hardware: two fake ESP32 MJPEG servers rendering a
-synthetic room (two boxes + the robot marker), matching calibration files, and
-an empty-floor background. Then `python -m hq --config tests/fake_config.json run`.
-
-Run from the HQ folder:  python -m tests.fake_cams   (Ctrl+C to stop)
-"""
 import json
 import os
 import threading

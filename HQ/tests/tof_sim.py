@@ -1,9 +1,3 @@
-"""Time-of-flight carving check: does free-space carving trim the two-view hull
-without removing any real obstacle volume?
-
-The simulated sensor reports the nearest hit (boxes or floor) over its REAL
-field of view; HQ carves a narrower model cone. Run:  python -m tests.tof_sim
-"""
 import json
 
 import numpy as np

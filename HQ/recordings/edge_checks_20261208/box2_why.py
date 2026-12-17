@@ -1,4 +1,3 @@
-"""Box 2 (left of the long box, next to the keyboard): for every run in its patch, where it drops out."""
 import runpy, sys, os, io, contextlib
 import numpy as np, cv2
 OUT = "recordings/edge_checks_20261208/"

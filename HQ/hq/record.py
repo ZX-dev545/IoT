@@ -1,15 +1,3 @@
-"""Recording a run (`hq run --record`) and turning it into video (`hq video`).
-
-recordings/<YYYYmmdd_HHMMSS>/
-  <cam>/raw_000123.jpg       undistorted camera frame
-  <cam>/dbg_000123.jpg       the same with the foreground mask (red) and edges (green)
-  scene.jsonl                one line per tick: time, robot pose, obstacles, edges, ToF,
-                             camera poses (they change with live registration), timings
-  cameras.json               intrinsics of each camera
-
-`python -m hq video recordings/<dir>` writes, per camera, an MP4 of the debug frames with
-the robot's path so far drawn in, plus side_by_side.mp4 of all cameras.
-"""
 import glob
 import json
 import os

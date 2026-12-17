@@ -1,4 +1,3 @@
-"""The red line along the bottom of the door frame: which runs, which heights fit, and where they land in cam2."""
 import runpy, sys, os, io, contextlib
 import numpy as np, cv2
 OUT = "recordings/edge_checks_20261208/"

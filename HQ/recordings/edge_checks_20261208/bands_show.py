@@ -1,6 +1,3 @@
-"""Fat edges overlay, both cameras side by side (mean of 8 frames, sensitive LSD). Each band:
-a translucent strip as wide as the band, its member edges in the band's colour. Edges left
-alone: thin grey."""
 import sys
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

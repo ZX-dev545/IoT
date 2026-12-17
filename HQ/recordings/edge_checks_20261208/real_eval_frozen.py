@@ -1,9 +1,3 @@
-"""Edge rules scored on REAL frames, without labels. The robot is off and nothing moves, so a
-true corner triangulates to the same 3D place every tick; a false match (two unrelated corners
-that happen to share an epipolar line) lands somewhere new. For each rule, the map step
-(DynamicObstacles.update, as HQ runs it) is run on the recorded frames and the accepted 3D
-points are scored by how often they come back (within 2 cm) in the other ticks.
-Usage: real_eval.py RUN FIRST LAST STEP"""
 import sys, json, functools, time
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

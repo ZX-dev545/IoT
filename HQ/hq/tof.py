@@ -1,16 +1,3 @@
-"""Time-of-flight (VL53L1X) readings from the robot: receive, log, and carve free space.
-
-The robot sends one UDP datagram per reading. A valid reading d means the
-nearest surface inside the sensor's cone is d away, so the whole cone up to d
-is empty. Those cones are subtracted from the visual hull, trimming two-view
-bloat and deleting ghosts that sit in front of the robot.
-
-Two conservative choices keep this from carving real obstacles:
-  - the modelled cone is NARROWER than the sensor's real field of view, so the
-    sensor has always seen everything inside the cone we carve;
-  - each cone stops `margin` short of the measured distance (covers range
-    noise and the robot moving between pose and reading).
-"""
 import csv
 import json
 import os

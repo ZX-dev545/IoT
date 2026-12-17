@@ -1,22 +1,3 @@
-"""Obstacle masks from floor-plane parallax: no empty-floor background needed.
-
-With both cameras' poses, the floor induces a fixed pixel mapping between the two images
-(a 3x3 homography, H): for floor points, x_j ~ H x_i with
-
-    H = K_j (R + t n^T / d) K_i^-1
-
-where X_j = R X_i + t maps camera i's coordinates to camera j's, n is the floor's unit
-normal in camera i's coordinates and n . X_i = d for floor points. Warp image i through
-H and anything ON the floor (scuffs, tape, plates, a printed marker) lands where camera j
-sees it; anything ABOVE the floor lands displaced along its epipolar line by about
-f * b * height / depth^2 px. So "pixels that don't line up after warping" = not floor.
-
-The mapping from the poses is good to a few px (the marker-based poses have a small scale
-error). It is refined on the floor's own texture: warp with the pose mapping, match SIFT
-features between the warped image and the other camera, and fit a small correction with
-RANSAC (obstacles are outliers). Tested on the real rig: two independent texture methods
-agreed to 1.8 px, against 5-6 px for the pose-only mapping.
-"""
 import cv2
 import numpy as np
 

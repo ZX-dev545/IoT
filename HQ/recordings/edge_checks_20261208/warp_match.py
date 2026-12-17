@@ -1,11 +1,3 @@
-"""Pair edges between the cameras by warping, one frame (tick 300, mean of 8 frames).
-1. Every cam1 edge (fat and thin) is warped into cam2 through the floor (z = 0) with the poses.
-2. The warp is corrected from the edges themselves: a small homography on top of it, fitted so
-   that warped cam1 edges lie on the cam2 edges nearest them (robust loss: standing edges,
-   which don't fit the floor, are outliers), with the search tolerance shrinking 25 -> 12 -> 6 px.
-3. Each cam1 edge is swept through horizontal planes z = 0..60 cm (corrected warp) and paired
-   with the cam2 edge it lands on best; that z is its height. Ambiguous if another cam2 edge
-   fits within 1 px at a height more than 3 cm away."""
 import sys, json
 import cv2, numpy as np
 from scipy.optimize import least_squares

@@ -1,6 +1,3 @@
-"""How far short of the corners do the detected edges stop? For every detected corner (the
-same detector and settings as the map), the nearest segment END, and the nearest segment whose
-LINE passes within 1.5 px of the corner beyond its end (how far beyond). Usage: corner_gap.py RUN TICK"""
 import sys, cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"
 sys.path.insert(0, HQ)

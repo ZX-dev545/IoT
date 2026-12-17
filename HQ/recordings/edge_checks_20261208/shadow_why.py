@@ -1,5 +1,3 @@
-"""Why the left end of the box's shadow isn't matched: per run, the best miss with and without the
-bright/dark direction check, and where it lands in cam2."""
 import runpy, sys, os, io, contextlib
 import numpy as np, cv2
 sys.argv = ["x", os.environ["TMPJPG"]]

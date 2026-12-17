@@ -1,6 +1,3 @@
-"""blanket_robot_300.json -> rotatable 3D page with a slider over robot positions: wrapping edges in
-their object's colour, spikes red, the robot's own edges grey, solid strong, fog faint, robot as a box.
-Usage: python blanket_robot_html.py   (in this folder) -> blanket_robot_300_3d.html"""
 import json
 B = json.load(open("blanket_robot_300.json"))
 r3 = lambda V: [[round(x, 3) for x in q] for q in V]

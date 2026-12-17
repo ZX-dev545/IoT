@@ -1,9 +1,3 @@
-"""Where do both cameras see the same floor? cam2 is warped into cam1's picture as if everything were
-on the floor (z = 0); where the two agree in a 9x9 patch (normalised correlation) and the patch has
-texture, both cameras see that bit of floor, so nothing stands in front of it along either sight line.
-Agreement threshold: the 99th percentile of the same score with cam2 shifted 37 px right, 23 px down
-(the chance control used for edges), so at most 1% of chance agreements pass.
-Usage (from HQ/): python recordings/edge_checks_20261208/floor_seen.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blanket_common import *

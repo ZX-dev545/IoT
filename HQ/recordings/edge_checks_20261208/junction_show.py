@@ -1,6 +1,3 @@
-"""Picture of one tick, both cameras side by side: segments (grey), junctions found where
-edges meet (green), junctions inferred by carrying a free end on to a crossing (yellow,
-with the carried part drawn), and ends still meeting nothing (red). Doubled in size."""
 import sys
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

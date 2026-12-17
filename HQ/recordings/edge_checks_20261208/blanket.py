@@ -1,28 +1,3 @@
-"""Blankets: group the 3D edges into objects, then for each camera throw a taut blanket at each object
-from that camera. The blanket rests on the object's nearest edges, bridges the gaps between them and
-then streams straight away from the camera for ever. Everything behind it is hidden from that camera,
-so might be solid. The object is what is hidden from both cameras and above the floor.
-
-Closed form. A flat 3D sheet seen by a camera has 1/depth varying linearly across the picture, so a
-taut blanket (made of flat pieces, no dents) is the camera-facing side of the convex hull of the edge
-points in (u, v, 1/depth); together with its stream to infinity, that region maps back into 3D as the
-convex hull of the edge points plus each point slid away from the camera along its own sight line.
-So each camera's hidden region is one convex shape, and the object is the overlap of two convex
-shapes and the floor's upper half-space.
-
-A taut blanket also bridges the open side of an L (box 2 and the radiator line, which touch at a
-corner), hiding floor that nothing evidences. So the blanket is split in two grades:
-- solid: hidden behind both blankets AND inside the object's outline where that outline closes on
-  itself in cam1's picture, where it was traced (gaps up to 9 px closed: the corner-join reach);
-- fog: hidden behind the taut blanket but only bridged, not enclosed by any outline.
-
-Spikes. A big solid thing shows its whole silhouette, i.e. a face. A lone edge (a cable, a thin rail)
-has no face attached, so it pokes through the blanket instead of stretching it: only edge points on a
-face at least GAP px wide in cam1 take part in the wrapping, one blanket per face; the rest are kept as
-spikes (thin 3D lines).
-
-Usage (from HQ/): python recordings/edge_checks_20261208/blanket.py
-"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blanket_common import *

@@ -1,5 +1,3 @@
-"""How long are the detected edges? Raw LSD vs the placement's detector (CLAHE, x2, join) vs a
-looser join. Draws each segment coloured by length. Usage: edge_length.py OUTDIR"""
 import sys, json
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

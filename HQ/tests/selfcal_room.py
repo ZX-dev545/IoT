@@ -1,12 +1,3 @@
-"""Self-calibration (hq/selfcal.py) on two real frames, one per camera, taken at the same time.
-
-Reference: each camera's pose from its own view of the robot marker (planar PnP, one frame,
-so itself only good to a few cm / degrees with a 30-50 px marker). The floor alignment
-doesn't use that: it only borrows 'down' and the height scale from the marker, so the
-relative yaw and the distance between the cameras are an independent check.
-
-Run from the HQ folder:  python -m tests.selfcal_room cam1.jpg cam2.jpg [overlay.png]
-"""
 import json
 import os
 import sys

@@ -1,9 +1,3 @@
-"""Interactive calibration tools.
-
-intrinsics: wave the printed ChArUco board in front of ONE camera.
-extrinsics: lay the A3 floor board flat where ALL cameras can see it.
-background: capture the empty floor for foreground segmentation.
-"""
 import json
 import os
 import time

@@ -1,9 +1,3 @@
-"""Do junctions help the live map? Real frames of the robot-off recording, camera poses held
-at one tick's (cameras still), the map step run as HQ runs it, with corner candidates from:
-the corner detector only (as before), plus junctions found where edges meet, plus junctions
-inferred by carrying free ends on to a crossing. Scored without labels: a true match comes back
-at the same pixel pair in other ticks (both views within 2 px).
-Usage: junction_map_eval.py RUN FIRST LAST STEP"""
 import sys, json, time
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

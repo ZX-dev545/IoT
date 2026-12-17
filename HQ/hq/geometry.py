@@ -1,8 +1,3 @@
-"""Pinhole camera model and two-view line/point triangulation.
-
-All functions assume frames have already been undistorted (see Camera.undistort),
-so the camera is a pure pinhole: x ~ K [R | t] X.
-"""
 import numpy as np
 import cv2
 

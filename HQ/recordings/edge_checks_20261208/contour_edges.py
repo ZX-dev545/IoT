@@ -1,7 +1,3 @@
-"""Edges as connected outlines: Canny (hysteresis keeps a faint edge joined to a strong one) on the
-mean of 8 frames, outlines traced and straightened into polygons (approxPolyDP); polygon sides
-are the segments, polygon corners are where edges meet. Crop around the box, both cameras,
-LSD (sensitive) vs outlines, and the polygon corners."""
 import sys
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

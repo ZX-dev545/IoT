@@ -1,8 +1,3 @@
-"""Do edge ends meet something, and are the junctions real? Scored on REAL frames of the
-robot-off recording (nothing moves), without labels: a junction at a real corner is found at
-the same pixel tick after tick; one made by noise or a guess lands somewhere new.
-Compares the junction finder as it was (HEAD), with the T fix, and with free ends carried on
-to the nearest crossing (extend). Usage: junction_ends.py RUN FIRST LAST STEP"""
 import sys, time
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

@@ -1,5 +1,3 @@
-"""Prototype: join broken pieces of one edge across longer gaps, where the picture shows the
-edge carrying on across the gap (junctions._continues). Greedy, longest edge first."""
 import sys, time, cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"
 sys.path.insert(0, HQ)

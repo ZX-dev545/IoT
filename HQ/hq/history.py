@@ -1,15 +1,3 @@
-"""What each technique added to the map, over the whole run, for the dashboard.
-
-Two kinds of record:
-- rows: one per tick, for the techniques that run all the time (robot marker, corner
-  matching, floor seen through, robot body, time-of-flight, planner). The dashboard draws
-  them as line graphs.
-- events: one per use, for the techniques that run now and then (a camera placing itself,
-  the A4 sheet found, a consensus search, a placement refit). The dashboard lists them.
-
-Served incrementally at /history.json?after=T (server.py), so a browser that has the run so
-far fetches only the new part, and a slow link carries each row once.
-"""
 import threading
 import time
 from collections import deque

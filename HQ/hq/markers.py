@@ -1,16 +1,3 @@
-"""Calibration board, robot marker, and their detection/pose.
-
-Two separate ArUco dictionaries so the robot marker can never be mistaken for
-a board marker:
-  - board: dense ChArUco on A4, held close to one camera for lens calibration.
-  - floor_board: coarse ChArUco on A3 (95 mm squares), laid on the floor to
-    define the world frame. Must be coarse: at 2 m and f ~ 616 px, a 27 mm
-    marker spans ~8 px, too few to decode its 7x7 cells.
-  - robot: single marker, DICT_4X4_50 id 42 — outside the floor board's ids.
-
-World frame (from the floor board): origin at the board's first inner corner,
-x along the board's long side, y along its short side, z up.
-"""
 import numpy as np
 import cv2
 

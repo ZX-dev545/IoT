@@ -1,4 +1,3 @@
-"""Bottom of box 2's right-hand vertical edge: its pixels, where they land in cam2, and why it misses."""
 import runpy, sys, os, io, contextlib
 import numpy as np, cv2
 OUT = "recordings/edge_checks_20261208/"

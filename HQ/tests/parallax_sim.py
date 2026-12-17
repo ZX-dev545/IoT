@@ -1,10 +1,3 @@
-"""Floor-parallax obstacle masks (hq/parallax.py) on the synthetic room, no background.
-
-Renders both fake cameras (two boxes + robot marker on a textured floor), perturbs the
-camera poses the way the marker calibration is off (a few px on the floor), refines the
-floor mapping on texture, and scores the masks against the true box silhouettes.
-Run from the HQ folder:  python -m tests.parallax_sim   (writes tests/parallax_sim.jpg)
-"""
 import json
 import time
 

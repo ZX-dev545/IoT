@@ -1,7 +1,3 @@
-"""blanket_robot_300.json -> pictures. Top: cam1 and cam2 with blankets fired from where the robot really
-is. Bottom: cam1 for each other robot position (half size). Edges that wrap: drawn in their object's
-colour; spikes: red; the robot's own edges: grey; solid strong, fog faint; robot: white box + dot.
-Usage (from HQ/): python recordings/edge_checks_20261208/blanket_robot_show.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blanket_common import *

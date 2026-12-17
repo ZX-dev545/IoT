@@ -1,16 +1,3 @@
-"""HQ command line.
-
-  python -m hq markers                 write printable board + robot marker PDFs
-  python -m hq intrinsics cam1         calibrate one camera's lens (repeat per camera)
-  python -m hq extrinsics              drive the robot to ~10 stops seen by all cameras
-  python -m hq extrinsics --board      alternative: A3 board on the floor (cameras < 2 m away)
-  python -m hq background              floor clear of obstacles and robot
-  python -m hq run [--debug]           live loop + 3D viewer at http://localhost:8000
-  python -m hq drive                   drive the robot from the keyboard (needs robot.host)
-  python -m hq flash-robot [--usb COM] build firmware/Robot, flash over Wi-Fi (or USB)
-  python -m hq flash-cam --usb COM     build ../CamStream/CameraWebServer, flash a camera over USB
-  python -m hq serial COM12            reset a board on the MB base and show its serial output
-"""
 import argparse
 import json
 import os

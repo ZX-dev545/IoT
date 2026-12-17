@@ -1,27 +1,3 @@
-"""Points from where edges meet, matched between two cameras together with their edges.
-
-A detected line segment ends for one of three reasons:
-- it meets another edge (a box corner, skirting meeting a door frame, a square's corner):
-  a real point in the room, which both cameras should see in the same place;
-- it runs out of the picture (cut): where the picture stops, not the edge;
-- its contrast fades, or something passes in front: an end that wanders.
-Only the first makes a point. Where two segments' lines cross within a few pixels of an end
-of one of them (L: both end there; T: one passes through) there is a junction, located by
-crossing the two fitted lines (a fraction of a pixel, against about one for a corner
-detector). Ends within a few pixels of the picture border are cut and never make a point.
-
-Matching a junction across the cameras tests the point and each of its edges: the point
-must lie in the other camera's epipolar band, and each edge must cover its partner's, edge
-by edge (one-to-one), where coverage maps each point of one edge through its epipolar line
-onto the other edge's line and asks whether it lands within that edge's visible extent. A
-cut end extends that extent without limit on its side: the edge goes on out of view.
-
-Edges are then built between matched points (edges_between): an edge pair whose two ends
-are both matched points is a 3D edge between them. Where one camera sees an edge's end as a
-junction and the other camera's copy of the edge runs out of its picture, the end is put in
-3D where the visible camera's ray through it meets the plane of the other camera's edge
-(the edge's own direction carries it there); it is drawn only in the camera that sees it.
-"""
 import cv2
 import numpy as np
 

@@ -1,24 +1,3 @@
-"""Tiny HTTP server: serves the dashboard and the latest scene as JSON.
-
-It runs on its own threads (one per request), apart from HQ's processing loop, and only ever
-hands out the latest finished snapshot: a browser that is slow, far away or switching views
-never waits for the loop, and the loop never waits for a browser (7 Dec 2026).
-
-- GET /scene.json[?since=T]: the latest scene; 204 if it is still the one stamped T, so a
-  browser polling over a slow link fetches each scene once.
-- GET /img/<name>: the latest picture of that name. Pictures that cost the loop time to draw
-  (HQ's annotated camera pictures, the floor photo) are drawn only while something has asked
-  for them in the last few seconds (wanted()).
-- GET /history.json?after=T: per-technique rows (one a tick) and events (one a use) after T.
-- GET /log.json: the last lines HQ printed (for the dashboard's developer view).
-- POST /goal {x, y} or {clear: true}: taken by the loop on its next tick.
-- POST /stop: stops the robot at once, from this thread (on_stop), then clears the goal.
-- POST /cameras {"may_move": bool}: switches the "cameras may move" assumption (taken by the main loop).
-- POST /sources {"corners"|"blankets"|"tof"|"unknown": bool}: what the planner plans around (taken by the loop).
-- GET /replay.json: a replay's position (t s into the run, dur, paused, speed); 404 when live.
-- POST /replay {"action": "pause" | "play" | "seek", "t": s into the run}: from this thread
-  (the loop skips its ticks while paused, so it could not take a post then).
-"""
 import json
 import os
 import threading

@@ -1,30 +1,3 @@
-"""Self-calibration: where are the cameras, from what they see? No calibration step.
-
-Inputs: one undistorted frame per camera and each lens's K (intrinsics, one-off per lens).
-Output: likely camera poses, with how sure we are, in a floor frame (z up, z = 0 floor).
-
-1. "Down" per camera, from one frame. Rooms are built from three perpendicular directions
-   (walls, floor boards, door frames, furniture). Every straight edge in the image points
-   at one of three vanishing directions; with K known, those are 3D directions in the
-   camera frame. One of them is vertical. That gives the camera's tilt and roll.
-   Which of the three is vertical is kept as up to three hypotheses (the camera must look
-   at least slightly down, and see some floor); step 3 decides.
-2. Top-down floor view per camera. Knowing "down", the image is warped onto the floor
-   plane as seen from straight above, in units of that camera's height (unknown so far).
-   Floor texture now looks the same from both cameras, apart from a rotation, a shift and
-   a scale (the ratio of the two heights): perspective is gone.
-3. Align the two floor views: search rotation and scale on a grid, shift by masked
-   normalised cross-correlation (FFT). The best alignment gives camera 2's yaw, its
-   position relative to camera 1, and the ratio of the heights. Objects standing up
-   (furniture, boxes) don't align and just lower the score.
-4. Scale: anything metric. The robot's marker (side s, at height hm) seen in one frame by
-   either camera gives that camera's height: in the top-down view (unit height) the marker
-   side measures s / (h - hm). No stops needed.
-5. Uncertainty from the data: a correlation r over N_eff independent samples has standard
-   error (1 - r^2) / sqrt(N_eff); every alignment within 2 standard errors of the best is
-   a likely pose. N_eff = overlap area / texture correlation area (measured from the floor
-   view itself). Two separate clusters of likely poses = an ambiguity, reported as such.
-"""
 import cv2
 import numpy as np
 from scipy import fft as sfft

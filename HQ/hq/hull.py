@@ -1,10 +1,3 @@
-"""Exact polyhedral visual hull: intersect each camera's silhouette cone.
-
-A silhouette polygon in normalised image coordinates (x/z, y/z) defines a cone
-from the camera centre. Extruding that polygon along the optical axis with a
-linearly growing scale gives the cone frustum exactly, because the cross-section
-at depth z is the polygon scaled by z.
-"""
 import numpy as np
 import cv2
 import manifold3d as m3d

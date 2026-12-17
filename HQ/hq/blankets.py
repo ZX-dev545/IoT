@@ -1,23 +1,3 @@
-"""Blankets fired from the robot, as obstacles for HQ's planner (`hq run --blankets`, `hq replay --blankets`).
-
-Two halves, at two speeds:
-- The edge map: 3D edges matched between the two fixed cameras
-  (recordings/edge_checks_20261208/chain_edges.py). It takes about 50-80 s a frame, so it runs in a
-  background process, at a lower priority than HQ, on the latest frames. A new one starts as soon as
-  the last one finishes (no sooner than every PERIOD_S). While the robot stands still, the frames of
-  up to 8 ticks are averaged (less sensor noise, as the scripts were tuned on); once it moves, the
-  average restarts.
-- The blankets (blanket_robot.py): fired from wherever the robot is now, on the latest edge map,
-  re-fired whenever it has moved REFIRE_M or turned 20 degrees, or a new edge map arrives (about 1 s).
-  Each object's solid part (what the blanket wraps, clipped by both cameras) and its fog part (hidden
-  from both cameras, in front of the blanket) and each spike become planner objects:
-    solid: chance real 1;   fog: chance 0.5 (even odds for space nothing has seen, the planner's rule);
-    spikes in the robot's height band: thin objects, chance 1.
-  Only the part between 2 cm and the robot's top + 2 cm counts (the band used throughout).
-Spikes stick (once a spike from an end touching nothing, always a spike). Edge numbers change with each
-new edge map, so sticky spikes are carried over by place: a new segment within 2 cm of an old sticky one
-and within 20 degrees of its direction stays a spike.
-"""
 import os, sys, json, time, subprocess, threading
 import numpy as np
 import cv2

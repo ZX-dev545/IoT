@@ -1,9 +1,3 @@
-"""What changed the map, and how each method is drawn: one table for every view (the map
-window, the 3D window, the camera pictures, the web viewer), so a colour means the same
-thing everywhere.
-
-Sign "+": the change adds something or makes it firmer; "-": removes or weakens it.
-"""
 import numpy as np
 
 METHODS = [

@@ -1,31 +1,3 @@
-"""Which edges and corners are the same in both cameras, and how high are they? One frame
-(tick 300, mean of 8 frames), whole traced edges compared with the other camera's edge pixels.
-
-1. Edge pixels: Canny on each camera's picture (smoothed 1.5 px), thresholds at the 55th and
-   85th percentile of gradient strength (hysteresis: a weak edge pixel is kept if it connects
-   to a strong one).
-2. Runs: cam1's edge pixels are traced along their curves and cut into consecutive runs of
-   about 10 pixels. No straightening and no length limit (only specks under 3 pixels are left
-   out: they have no direction).
-3. Corners: points where a traced curve turns by more than 30 degrees (found on the curve
-   straightened to within 1.5 px, only to locate the turns).
-4. cam2's pose relative to cam1 is fitted so that cam1's edge pixels, warped into cam2 through
-   the floor plane, land on cam2's edge pixels. Each pixel's miss is capped at 8 px (robust:
-   pixels of standing things don't fit the floor and shouldn't pull the fit).
-   sigma = the median miss after the fit = how far a correctly warped pixel still lands from its
-   partner: the measurement noise everything else is judged against.
-5. Each run is swept through horizontal planes z = 0..60 cm (1 cm steps): warp its pixels into
-   cam2 at that height, look up each pixel's distance to the nearest cam2 edge pixel (a
-   distance map, computed once), counting it as a full miss (8 px) unless the brightness
-   step across the edge points the same way in both pictures. Run cost(z) = mean over its
-   pixels. Likelihood(z) = exp(-cost^2 / 2 sigma^2). Height = best z; uncertainty = spread of z
-   under that likelihood; "two heights" if a second, separate peak (>5 cm away) has at least
-   half the best one's likelihood. A run is "not seen by cam2" if even its best cost is over
-   2 sigma.
-6. Corners: the same sweep, distance from the warped cam1 corner to the nearest cam2 corner,
-   with sigma_corner = 1.5 sigma (a corner's position is less certain than an edge's).
-Writes a picture, a JSON for the wireframe, and prints counts.
-"""
 import sys, json, os
 import cv2, numpy as np
 from scipy.optimize import least_squares

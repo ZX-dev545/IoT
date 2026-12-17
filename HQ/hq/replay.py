@@ -1,17 +1,3 @@
-"""Replay a recorded run (`hq run --record`) through the current HQ code, in the viewer.
-
-`python -m hq replay [recordings/<run>] [--speed 4] [--start 600]`
-
-The recorded camera pictures (already undistorted) and the run's time-of-flight log
-(logs/tof_<same time>.csv) stand in for the cameras and the robot's sensor; everything
-else is the live loop (hq/app.py): registration, map, free space, planning display. No
-commands are sent to the robot.
-
-Time: recorded time is mapped onto the wall clock, `speed` times faster, so every age and
-time window in the loop (obstacle memory, freshness, ToF pairing) is in replayed time
-divided by `speed`. At speed 1 the replay is exactly as the run happened; faster, the
-loop (2 Hz) skips pictures in between, and things fade `speed` times sooner in run time.
-"""
 import bisect
 import csv
 import glob

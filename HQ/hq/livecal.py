@@ -1,30 +1,3 @@
-"""Live camera registration: no extrinsics phase.
-
-The cameras can be put anywhere and moved during a run. The only fixed inputs are each
-camera's intrinsics (calib/<cam>.json, a one-off per lens) and the robot marker's size
-and height. Camera poses are worked out continuously from the robot marker:
-
-- Keyframes: whenever the robot is somewhere new (or at a new heading), every camera's
-  view of the marker is stored. No stopping needed: a keyframe can be taken while the
-  robot drives, if at least two cameras see it. The two cameras' frames are taken at
-  slightly different times, so a moving marker is in a slightly different place in each;
-  every observation carries its own noise level, sigma = sqrt(0.5^2 + (v * dt)^2) px, with
-  v the marker's speed in that camera (px/s) and dt that frame's offset from the mean
-  frame time. A stop is simply the case v = 0.
-- The world frame is the robot's pose at the first keyframe: origin under the marker,
-  x along the robot's forward direction, z up. So the map starts where the robot starts.
-- A camera is registered from the first keyframe that it shares with an already-placed
-  robot pose (single-view PnP), then refined by bundle adjustment over all keyframes:
-  camera poses (6 each) and robot poses (x, y, yaw each), marker on the plane z = h.
-- A camera that moves: its view of a new keyframe disagrees with the robot pose the
-  other cameras give. After two such keyframes its old observations are dropped and it
-  is registered again from scratch.
-
-Accuracy grows with keyframes, and is reported rather than waited for: the bundle
-adjustment's Jacobian gives each camera's position and angle uncertainty (sigma), which
-the map uses to blur itself. The first placement is rough (cm and degrees); after ~10
-well-spread keyframes it matches the old offline calibration.
-"""
 import copy
 import threading
 import time

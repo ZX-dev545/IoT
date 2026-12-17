@@ -1,5 +1,3 @@
-"""How far apart may two collinear pieces be and still be joined as one edge? Real frames,
-robot-off recording: free ends per tick, junctions (found + inferred) and how many recur."""
 import sys
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

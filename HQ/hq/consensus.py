@@ -1,29 +1,3 @@
-"""Which relative placement of two cameras explains the most of what they see?
-
-Everything the two cameras might agree on is a candidate, on any surface, with no assumption
-about the shape of the room:
-
-- corner pairs: every corner of camera 1 with every corner of camera 2 that lies inside the
-  epipolar band the current pose uncertainty allows, and looks alike once warped between the
-  views (a few partners per corner, not one: the geometry chooses, not the looks);
-- edge pairs: line segments that overlap each other's epipolar bands (edges.py);
-- vanishing points: groups of segments in one picture that meet in a point (parallel in the
-  world, in any direction at all).
-
-A guess is a placement of camera 2 relative to camera 1 (rotation, and direction of the
-baseline; its length stays as the robot/sheet set it). Guesses start from the current
-placement, random nudges of it within its uncertainty, and rotations that pair two vanishing
-points across the views; each settles onto the corner pairs that agree with it (_settle). Each guess is
-scored by how many candidates it explains: a corner pair whose points sit within the noise
-of each other's epipolar lines and in front of both cameras; an edge pair that still overlaps
-under it and lies in front of both; a vanishing point of camera 1 that it turns onto one of
-camera 2's. Wrong pairs agree with nothing in particular, so they don't pile up behind one
-guess; right ones do.
-
-The best guess is refined on its explained corners, and the corners are searched again in
-its narrow band (more pairs, scored again). If the runner-up (a guess that explains a
-largely different set) comes close, the result is marked ambiguous and nothing is used.
-"""
 import cv2
 import numpy as np
 

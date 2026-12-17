@@ -1,35 +1,3 @@
-"""Obstacles from triangulated corners and edges, accumulated into a persistent 3D map.
-
-STATUS (5 Dec 2026): experimental, not used by `hq run`. On the synthetic room (plain
-boxes on a busy textured floor, two cameras) only 2 of the 16 box corners could be
-matched between views, against ~400 false candidates: every epipolar line crosses many
-floor corners, and a box's corners are silhouette corners whose surroundings (the floor
-behind) differ between views, so descriptors don't help. It needs textured obstacles,
-a third camera (a third view rejects almost all false pairs), or matching across time.
-tests/sparse3d_sim.py reproduces this.
-
-No silhouettes and no background picture. Per tick, for each pair of cameras with poses:
-
-1. Where to look: the floor-parallax mask (parallax.py) marks pixels that aren't floor.
-2. Corners (Shi-Tomasi, sub-pixel) inside those regions, in both views.
-3. Matching: a corner's partner must lie on its epipolar line (within epi_px), the
-   triangulated point must fall inside the working volume (above the floor, below the
-   cameras), and the two SIFT descriptors must agree, unambiguously and both ways.
-   SIFT is rotation-invariant, which matters here: cam2 is rolled ~84 deg from cam1.
-4. Triangulate -> 3D points. Straight edges come from edges.py as 3D segments; their
-   endpoints and a few samples along them join the points.
-
-The map (PointMap) keeps evidence over time in 2 cm cells:
-- a cell seen again gains confidence; one not seen for max_age_s fades out;
-- free-space clearing: if a stored point projects onto a pixel a camera currently sees
-  as floor, the ray to that floor passes through the point, so it isn't there any more
-  (an obstacle that was moved). That's what lets the map follow changes and moving cameras.
-
-Surfaces: stable points are clustered (8 cm linkage). Obstacles stand on the floor, so
-each cluster's solid is the convex hull of its points plus their projections onto the
-floor: a block-like shape with the right footprint and top. Blurry where few corners were
-seen, sharper as more views (or a moved camera) add points.
-"""
 import cv2
 import numpy as np
 

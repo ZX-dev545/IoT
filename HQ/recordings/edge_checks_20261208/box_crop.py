@@ -1,5 +1,3 @@
-"""The long box and its shadow, both cameras, mean of 8 frames, enlarged 3x: edges found by
-each detector setting. Rows: settings; columns: cam1 | cam2."""
 import sys
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

@@ -1,14 +1,3 @@
-"""Background reader for the CameraWebServer cameras.
-
-Two modes:
-- stream (default): the MJPEG stream (port 81, /stream). Keeps only the latest decoded
-  frame and its arrival time, so the processing loop never works on a stale frame.
-- snapshot (snapshot_hz set): one JPEG from /capture (port 80) per tick, all cameras on the
-  same clock ticks. HQ only uses ~2 frames/s, but a stream sends 8-10/s; the camera's
-  radio and JPEG encoder then run flat out and the ESP32-CAMs overheat and slow down
-  (5 Dec 2026). Snapshots cut that work ~4x, and because every camera is asked at the same
-  moment, the frames are close in time (the stamp is the request time, not arrival).
-"""
 import threading
 import time
 import urllib.request

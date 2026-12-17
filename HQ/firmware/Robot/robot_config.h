@@ -1,6 +1,3 @@
-// Robot settings. Fill in the motor pins once you've traced the wiring;
-// until then they're -1 and the motors stay disabled (Wi-Fi, commands and the
-// time-of-flight sensor still work, so the link to HQ can be tested first).
 #pragma once
 
 // ---------- motor driver pins ----------

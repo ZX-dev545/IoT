@@ -1,4 +1,3 @@
-"""chain_edges_300.json -> rotatable 3D page of the joined edges."""
 import json, sys
 d = json.load(open(sys.argv[1]))
 html = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tick 300: edges joined from runs, built from both cameras</title>

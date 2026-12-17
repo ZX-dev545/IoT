@@ -1,16 +1,3 @@
-"""Live registration (hq/livecal.py) replayed on the real lab stops (calib/stops.npz).
-
-The 35 marker stops recorded in the lab are fed to LiveCal in the order they were taken,
-as a robot that drives, then stands still for ~1.5 s at 2 Hz. After selected keyframes the
-live camera poses are compared with the offline bundle adjustment (calib/cam*.json):
-cam2's pose relative to cam1, and each camera's height. The world frames differ (LiveCal's
-starts at the first stop), so only frame-free quantities are compared.
-
-Result (5 Dec 2026): both cameras registered after 3 stops; within 0.7 deg / 29 mm of the
-offline solution after 10 stops and 0.4 deg / 18 mm after all 35. So the separate
-extrinsics phase isn't needed: the cameras register themselves while the robot drives.
-Run from the HQ folder:  python -m tests.livecal_replay
-"""
 import json
 
 import numpy as np

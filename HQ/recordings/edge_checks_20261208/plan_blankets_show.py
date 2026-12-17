@@ -1,6 +1,3 @@
-"""plan_blankets_300.json -> picture: cam1 at the first and last replanning steps (blocked floor red,
-fog yellow, planned path cyan, driven trail white, goal green), plus a top-down map of the first step.
-Usage (from HQ/): python recordings/edge_checks_20261208/plan_blankets_show.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blanket_common import *

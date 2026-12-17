@@ -1,19 +1,3 @@
-"""Where each tick's time goes: the loop's stages (app.py's lap) and, inside each, the
-methods that ran (span). The dashboard shows it as a contents page: every stage a
-bundle of methods, each with its time this tick, its median and 90th percentile over the
-last ticks, and two sensitivities:
-
-- var_share: how much of the tick-to-tick swing in the whole tick's time this method
-  explains, cov(method, tick) / var(tick). The shares add up to 1 over the stages (and
-  over a stage's methods plus its "other"), so the method with the biggest share is the
-  one to make steadier, even where another has the bigger median.
-- per_n: where a span says how much work it did (n: corners, points, cells, nodes), the
-  least-squares slope of its time against n over the last ticks (ms per item) and the
-  correlation: how its time grows with the scene, not just what it was.
-
-Only the loop's own thread records (start() turns it on there); the same methods called
-from another thread (the scene fit) cost nothing extra and add nothing.
-"""
 import contextlib
 import functools
 import threading

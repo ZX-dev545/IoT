@@ -1,7 +1,3 @@
-// Stand-alone test: Wi-Fi + VL53L1X, streaming readings to HQ.
-// Once it works, copy tof_link.h into your robot's car sketch and call tof_begin()
-// after Wi-Fi connects; define tof_on_too_close() there to stop the motors.
-
 #include "secrets.h"        // create this file (not committed): #define WIFI_SSID "...", WIFI_PASS "..."
 #define TOF_SDA 15
 #define TOF_SCL 14

@@ -1,11 +1,3 @@
-"""Build firmware/Robot and flash it, over Wi-Fi (default) or USB.
-
-  python -m hq flash-robot              compile, then upload over Wi-Fi to robot.host (ArduinoOTA)
-  python -m hq flash-robot --usb COM12  compile, then upload over USB (board on the MB base,
-                                        ToF sensor unplugged)
-
-Uses the arduino-cli bundled with Arduino IDE 2 and the ESP32 core's espota tool.
-"""
 import glob
 import os
 import re

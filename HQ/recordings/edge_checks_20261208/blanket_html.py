@@ -1,6 +1,3 @@
-"""blanket_300.json + chain_edges_300.json -> rotatable 3D page: edges, and per object the solid
-(hidden from both cameras, inside a closed outline) and the fog (only bridged by the taut blanket).
-Usage: python blanket_html.py   (in this folder) -> blanket_300_3d.html"""
 import json
 B = json.load(open("blanket_300.json")); C = json.load(open("chain_edges_300.json"))
 r3 = lambda V: [[round(x, 3) for x in q] for q in V]

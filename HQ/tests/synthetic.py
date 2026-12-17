@@ -1,7 +1,3 @@
-"""Synthetic check of the hull and edge pipeline: two virtual cameras, two boxes.
-
-Run from the HQ folder:  python -m tests.synthetic
-"""
 import numpy as np
 import cv2
 

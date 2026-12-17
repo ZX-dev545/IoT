@@ -1,24 +1,3 @@
-// Robot firmware: HQ drives the motors over UDP; the VL53L1X stops it locally.
-//
-// Board: "AI Thinker ESP32-CAM". Settings in robot_config.h, Wi-Fi in secrets.h
-// (copy secrets.example.h). Motors stay off until the pins in robot_config.h are set.
-//
-// Protocol (UDP, plain text, one command per packet, port CMD_PORT):
-//   D <seq> <left> <right> <ms>   wheel speeds -1..1 (+ = forward), run for ms (<= MAX_CMD_MS)
-//   S <seq>                       stop now
-//   P <seq>                       ping: no change, just reply
-//   I <seq>                       I2C diagnosis: if the ToF isn't running, retry it and scan
-//                                 the bus. Reply: I <seq> <tof 0/1> <addresses, hex, or ->
-// Every other packet gets a reply to the sender's address and port:
-//   A <seq> <flags> <tof_mm> <tof_status> <uptime_ms>
-//
-// Firmware updates over Wi-Fi (ArduinoOTA, port 3232, password OTA_PASS in secrets.h),
-// so the board doesn't have to come off the robot. Motors stop when an update starts.
-//   flags: 1 motors configured, 2 blocked (obstacle closer than TOF_STOP_MM),
-//          4 this command refused (forward motion while blocked), 8 ToF sensor running
-// The motors stop by themselves when a command's time runs out, so a lost
-// packet, a crashed laptop or a Wi-Fi drop all end in a stopped robot.
-
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>

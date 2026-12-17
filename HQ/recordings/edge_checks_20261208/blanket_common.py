@@ -1,4 +1,3 @@
-"""Shared loading for the blanket scripts: 3D edges from chain_edges_300.json, both cameras, frames."""
 import json, sys, cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"
 sys.path.insert(0, HQ)

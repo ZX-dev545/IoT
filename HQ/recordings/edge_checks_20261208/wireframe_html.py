@@ -1,4 +1,3 @@
-"""Turn outline_match_300.json into a self-contained, rotatable 3D page."""
 import json, sys
 d = json.load(open(sys.argv[1]))
 html = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tick 300: edges and corners matched between the cameras</title>

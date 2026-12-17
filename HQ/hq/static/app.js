@@ -1,14 +1,3 @@
-// HQ dashboard (7 Dec 2026).
-//
-// Threads and latency: everything here is driven by the browser, never by HQ's loop.
-// - The scene is polled every 250 ms with at most one request in flight and a time-out; the
-//   server answers 204 while the scene is unchanged (?since=), so a slow link carries each
-//   scene once. A late or failed poll changes only the status pill.
-// - Camera pictures load through one Image per camera, never queued: when one arrives and a
-//   newer one exists, only the newest is fetched.
-// - The 3D view renders every display frame from what it already has; switching views, modes
-//   and layers is local (no request), so it is instant however far away HQ is.
-// - The developer console is fetched only while the developer view is open.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 

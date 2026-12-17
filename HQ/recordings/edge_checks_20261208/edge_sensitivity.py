@@ -1,8 +1,3 @@
-"""How sensitive is edge detection, and at what cost? Real frames, robot-off recording, nothing
-moving. Each variant's segments are drawn as 1 px lines; an edge pixel is real if an edge is
-drawn within 1 px of it in >=30% of the other samples (a real edge is there every time, noise
-isn't). Reports real and one-off edge length (px) per sample, and time.
-Samples: single frames (live map), or the mean of 8 consecutive frames (cameras still)."""
 import sys, time
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

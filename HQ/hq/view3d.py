@@ -1,10 +1,3 @@
-"""A 3D map window drawn with OpenCV (no browser): the same map as the web viewer.
-
-Left-drag orbits, the wheel zooms, a double-click resets the view. The ground is the
-top-down map image (camera pictures on the floor, fog, robot outline, path), warped into
-the view; on top: the map's corner points with their uncertainty rings, the obstacle
-hulls, the edges between matched points, the robot's box, the cameras, the ToF beam and the goal.
-"""
 import cv2
 import numpy as np
 

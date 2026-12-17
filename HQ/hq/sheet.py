@@ -1,25 +1,3 @@
-"""Find the A4 ChArUco sheet lying in the scene, without decoding its markers.
-
-At the fixed cameras' distance (~2 m, 800x600) each marker bit is about one pixel, so the
-markers can't be read (6 Dec 2026: cam1 decoded none, cam2 a few, some of them false IDs).
-The sheet's layout is known, though, and its black squares are big and dark. So instead
-of reading markers, the whole known pattern is fitted:
-
-1. Dark quadrilaterals: adaptive threshold at a few window sizes, contours with 4 convex
-   vertices. (On the print the black squares don't touch: a thin white gap separates
-   them, so each one is its own quad with four sharp corners; there are no X-junctions.)
-2. Hypotheses: each quad that has similar quads round it (part of a pattern) is put on each
-   black square of the sheet in each of 4 rotations, then grown: the other black squares
-   it predicts are paired with the quads found there and the homography refitted.
-3. Choice: hypotheses explaining the most squares are scored by correlating the whole
-   rendered sheet (markers included, blurred to the camera's scale) with the image. The
-   blurred markers aren't readable but still differ between orientations, which makes the
-   choice decisive (both cameras picked the same orientation independently).
-4. Dense refinement (ECC) against the rendered sheet, kept only if the correlation rises.
-
-Output: every visible black-square corner (pixels) with its position on the sheet (m), and
-the corners' scatter about the fit (px), which the bundle adjustment uses as their noise.
-"""
 import itertools
 
 import cv2

@@ -1,26 +1,3 @@
-"""Join neighbouring runs into edges, choosing heights jointly, then build each edge in 3D from both
-cameras' edge pixels.
-
-1. Neighbours: two runs are neighbours if an end pixel of one touches (within 1.5 px, i.e. the
-   8 surrounding pixels) an end pixel of the other: they are consecutive pieces of one traced curve.
-2. How far apart may neighbours' heights be? If the curve were a vertical edge in the room, moving
-   d px along it in cam1 changes height by d / v, where v = px per cm that a vertical line
-   moves in cam1 at that spot (from cam1's geometry). Any real edge changes height no faster than a
-   vertical one, so |z_i - z_j| <= d / v + 1 cm (the sweep's step) is "compatible".
-3. Each run has a score per height, log-likelihood -cost^2 / 2 sigma^2, plus a "not matched"
-   state scored as a cost of 2 sigma (-2). Neighbouring runs in incompatible states (different
-   heights beyond step 2, or one matched and one not) pay a break penalty B. Heights for all runs are
-   chosen together to maximise the total (max-product belief propagation along the curves).
-4. Chains = connected neighbours in compatible matched states. A chain's evidence = sum over its
-   runs of (score at its height - score of "not matched").
-5. B and the evidence needed are not picked by hand: the same is run on the control (cam2's edges
-   shifted 37/23 px, where nothing can truly match), and the table shows how many runs survive in
-   each, so the chance share is measured.
-6. 3D: every pixel of a kept chain is put on its run's plane (height interpolated smoothly along the
-   chain between run middles); its cam2 partner (the nearest cam2 edge pixel where it lands) is
-   put on the same plane; the two positions are averaged. Then straightened to within the 3D
-   uncertainty of a pixel (sigma px at that distance).
-"""
 import runpy, sys, os, io, contextlib, json
 import numpy as np, cv2
 from scipy.spatial import cKDTree

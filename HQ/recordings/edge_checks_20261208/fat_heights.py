@@ -1,9 +1,3 @@
-"""Fat edges and edge heights on real frames (robot-off recording). Mean of 8 frames per camera,
-sensitive LSD (junctions.segments), parallel bands clustered (fatedges.bands), edges matched
-and triangulated (fatedges.heights) with the poses HQ had at the last tick.
-Picture: both cameras side by side; thick translucent = band; colour = height
-(blue ~ floor, then green 3-8 cm, yellow 8-20, red > 20); grey = no partner; magenta = ambiguous.
-Usage: fat_heights.py RUN TICK OUT"""
 import sys, json
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

@@ -1,30 +1,3 @@
-"""Blankets fired from the robot. The map (3D edges) comes from the fixed cameras; the blanket comes
-from wherever the robot is, so it updates as the robot moves.
-
-The blanket leaves a point at the robot (its centre, at the ToF sensor's height) and travels outward;
-where it meets an object it is, locally, a sheet square-on to the robot's line of sight. An edge lying
-across that line catches the sheet and the sheet wraps round it. An edge whose free end points along
-the line of sight (towards or away from the robot) meets the sheet end-on and pokes straight through:
-a spike (a cable, a rail). So, walking in from each free end of an edge, segments within ANGLE of the
-robot's line of sight are spikes; everything else wraps. Spikes stick: once a segment has poked
-through from a place the robot has been, starting from an end that touches no other edge at all, it
-stays a spike from then on (no volume there). Spikes from ends that touch something (e.g. a box corner
-seen end-on) only count from where the robot is now. ANGLE = 45 degrees: each piece is classed by
-whichever it is closer to, along the line of sight or across it. (30 degrees, the corner tolerance, was
-tried first: the cable by box 2 curves near the robot, where sight lines swing fast, and its last 15 cm
-sat at 39 degrees, so it counted as "across" and held the cable's other side in place.)
-An end counts as held only if something lying ACROSS the line of sight touches it (within 4.5 px in
-cam1 at a compatible height): a cable's twin side, also pointing at the robot, does not hold it.
-
-Closed form, as for the cameras: the region hidden from the robot behind the taut blanket is the convex
-hull of the wrapping edge points plus each slid away from the robot along its line of sight.
-  solid = hidden from the robot AND from both cameras AND above the floor
-          (the robot's blanket shapes the side facing the robot; what the cameras see past the
-          object clips its stream);
-  fog   = hidden from both cameras but in front of the robot's taut blanket (nothing has seen
-          whether it is empty).
-Usage (from HQ/): python recordings/edge_checks_20261208/blanket_robot.py
-"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blanket_common import *

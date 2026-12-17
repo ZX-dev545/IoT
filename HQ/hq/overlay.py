@@ -1,19 +1,3 @@
-"""Numbers on what the two cameras think is the same thing.
-
-Every line segment HQ found is drawn thin and grey. Each edge or corner that HQ paired
-between two cameras gets a number, drawn in both cameras' pictures with the same number, so
-a wrong pair shows as one number sitting on different things in the two pictures:
-
-  lines    edge pairs (consensus.py, median frames; before that, this frame's edge matcher)
-  rings    corner pairs kept: the placement that explains the most explains them; these
-           place the cameras
-  x        rejected: a pair the current placement would have taken, that the winning
-           placement doesn't explain (grey, thin, number with an x)
-  dots     corners the obstacle map matched this tick (no numbers: they change every tick)
-
-A pair keeps its number from frame to frame while it is still found (Numberer); a new pair
-takes the smallest free number.
-"""
 import cv2
 import numpy as np
 

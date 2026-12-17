@@ -1,8 +1,3 @@
-"""What is next to an edge end that meets nothing? For each free end (after junctions and
-extension), the nearest other segment that runs roughly the same way (within 6 deg):
-- continuation: on the same line (offset < 3 px) further along: one edge broken in two;
-- band: alongside it (offset 3-15 px, overlapping along the line): parallel edges, a fat edge;
-- alone: neither. Lengths of the segments, too."""
 import sys
 import cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"

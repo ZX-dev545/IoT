@@ -1,5 +1,3 @@
-"""Where do cam1's outline edges (Canny + polygons) drop out before the wireframe? Tick 300,
-same pipeline as warp_match.py (pose fitted, sweep 0-60 cm, 4 px, same face, ambiguity)."""
 import sys, re
 src = open("recordings/edge_checks_20261208/warp_match.py").read()
 sys.argv = [sys.argv[0], "/dev/null", "pose", "face", "outl"]

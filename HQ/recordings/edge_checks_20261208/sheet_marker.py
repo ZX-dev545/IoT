@@ -1,5 +1,3 @@
-"""Where is the robot marker relative to the sheet, seen by each camera on its own?
-Both cameras should agree (same scene). Usage: sheet_marker.py DIR (live_cam1.jpg, live_cam2.jpg)"""
 import sys, cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"
 sys.path.insert(0, HQ)

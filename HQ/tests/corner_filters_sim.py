@@ -1,17 +1,3 @@
-"""Impact and cost of each way of rejecting false corner matches (hq/cornerfilters.py).
-
-Random synthetic scenes (plain boxes on the textured floor, two fixed cameras plus an
-optional third). For each scene: detect corners in the not-floor regions, form every
-epipolar-consistent pair inside the working volume, then measure every filter
- - alone: share of true pairs kept, share of false pairs kept, time;
- - chained cheapest first: true/false left after each step, precision, distinct box
-   corners still found, 3D error, time.
-Truth: a pair is true if it triangulates within 2.5 cm of a box's top corner and both
-pixels are within 3 px of that corner's projections.
-Also measures map tracking: which 3D points come back when nothing moves, and when
-camera 2 moves 15 cm (true corners stay put in 3D, false intersections move).
-Run from the HQ folder:  python -m tests.corner_filters_sim [n_scenes]
-"""
 import sys
 import time
 

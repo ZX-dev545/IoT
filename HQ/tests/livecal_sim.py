@@ -1,10 +1,3 @@
-"""Live registration without an extrinsics phase (hq/livecal.py), in simulation.
-
-Two cameras at arbitrary spots; the robot drives around and pauses. Halfway through,
-cam2 is moved somewhere else. Checks camera and robot accuracy against the truth,
-expressed in the world frame LiveCal uses (the robot's first pose).
-Run from the HQ folder:  python -m tests.livecal_sim [--px-noise 0.3]
-"""
 import json
 import sys
 import time

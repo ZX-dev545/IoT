@@ -1,20 +1,3 @@
-"""The robot drives itself along the planned path (planner.py), closed-loop on the pose the
-cameras see.
-
-Stop-and-go: one short burst of motion, then wait until both the robot has stopped and a
-camera has taken a picture since. Only then is the next burst worked out, from where the
-robot really is. That makes the loop indifferent to slow or late pictures (Wi-Fi, 6 Dec
-2026), and every pause is also a still view of the marker that sharpens the camera
-placement (livecal.py) as a side effect of driving: no calibration phase.
-
-Each burst either turns toward the next point on the path (if it is more than
-turn_deg off the robot's heading) or drives forward, steering a little toward it. A turn
-lasts as long as this robot needs to turn by the error (turn_ms), learnt from its own turns:
-fixed 0.15 s bursts turned it about 30 deg each (median over the 7-9 Dec runs), so it could not
-turn by less, and anything under 25 deg was left to steering while driving. The
-robot's firmware stops by itself when a command's time runs out, and refuses forward
-motion when its time-of-flight sensor sees something closer than TOF_STOP_MM.
-"""
 import time
 
 import numpy as np

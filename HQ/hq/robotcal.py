@@ -1,14 +1,3 @@
-"""Camera extrinsics from the robot marker ("wand" calibration).
-
-Drive the robot to ~10 spread-out stops where every camera sees the marker.
-Unknowns: each camera's pose (6), each stop's (x, y, yaw) — the marker's height
-is known and constant. Gauge: origin under the marker at stop 1, x axis toward
-stop 2, z up — so put stops 1 and 2 far apart. Scale comes from the marker's
-printed size, but on a 12-20 px marker blur pulls detected corners ~0.5 px
-inward, inflating scale by ~5% (measured in simulation). So each camera's
-tape-measured height above the floor enters as a prior (sigma 1 cm), which
-pins scale independently of marker size.
-"""
 import json
 import time
 

@@ -1,33 +1,3 @@
-"""Ways to reject false corner matches between two views, each usable on its own.
-
-A candidate is a pair (corner i in view 1, corner j in view 2) that already passed the
-epipolar test and triangulates inside the working volume. Most candidates are false:
-every epipolar line crosses many floor-texture corners. Each filter below returns a
-bool array (keep) over the candidates, so they can be measured alone or chained.
-tests/corner_filters_sim.py measures what each one buys and costs.
-
-Filters (cheapest first, roughly):
-- floor:   both pixels must be non-floor in the per-pixel floor residual (parallax.py).
-           A floor corner is on the floor in both views, so it fails.
-- edges:   the edges leaving the corner must agree. An image edge at the corner in view 1
-           plus the depth hypothesis X fixes a plane in 3D; assume the 3D edge is vertical
-           (if that plane contains the vertical) or horizontal (Manhattan prior: obstacles
-           are boxes, furniture, walls). Project the predicted 3D edge into view 2 and look
-           for an edge there with that direction.
-- patch:   the object side of the corner (pixels that aren't floor) must have similar
-           brightness in both views (face colour).
-- ncc:     plane-warped patch correlation: warp view 1 into view 2 through a plane through
-           X (horizontal, or vertical facing view 2) and correlate the object pixels.
-- sift:    SIFT descriptor distance (the earlier baseline).
-- mutual:  each corner keeps only its best-scoring partner, and only if that's mutual.
-- third:   a third camera must see a corner where X projects.
-
-Measured (5 Dec 2026, 8 random scenes, 84 box top corners, 37 detectable in both views;
-56 true vs 10963 false candidates): floor -> edges -> ncc -> mutual keeps 31 corners at
-84% precision, 3.8 mm error, ~60 ms + ~190 ms shared precomputation per pair of views.
-With a third camera: floor -> third -> edges -> mutual: 24 corners, 92% precision.
-SIFT keeps 0% of true pairs (silhouette corners); patch brightness halves recall.
-"""
 import cv2
 import numpy as np
 

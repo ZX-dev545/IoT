@@ -1,8 +1,3 @@
-"""Redraw the match result with one meaning per colour, full frame and the box close up.
-grey  = cam2's own edge pixels (right half only)
-white = cam1 edges that found no match in cam2 (left: where cam1 saw them; right: where they
-        would land if they were on the floor)
-colour = cam1 edges matched in cam2, coloured by height (right: where they land at that height)"""
 import runpy, sys, os, io, contextlib
 import numpy as np, cv2
 OUT = "recordings/edge_checks_20261208/"

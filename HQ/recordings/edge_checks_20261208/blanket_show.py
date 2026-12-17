@@ -1,5 +1,3 @@
-"""blanket_300.json -> both camera pictures with each object's solid (hidden from both cameras, above
-the floor) filled in, its edge points on top. Usage (from HQ/): python recordings/edge_checks_20261208/blanket_show.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blanket_common import *

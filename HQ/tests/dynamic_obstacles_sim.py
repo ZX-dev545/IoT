@@ -1,24 +1,3 @@
-"""Dynamic obstacles (hq/dynamic_obstacles.py) in the virtual room: does the map follow
-obstacles that appear, move and disappear?
-
-Two fixed cameras (tests/fake_cams.py), 2 Hz ticks, no background picture. Timeline:
-  0 s   boxes A, B, C present
-  15 s  B moves 0.7 m
-  30 s  A is removed
-  45 s  D is added
-  60 s  end
-Per box: how long until the map has a point on its top (detected), and after it moves or
-goes, how long until its old place is empty (cleared). Also counts map points that aren't
-on any current box (false). Optionally writes a video to ../Footage/virtual.
-
-Result (5 Dec 2026): every box is in the map 0.5 s after it appears (2 ticks), including B
-at its new place and D; old places are empty 1 s after a box moves or goes. False points:
-median 4 of ~19, up to 14 by the end, mostly low (z < 0.1 m) beside and behind boxes,
-where the floor residual is high in both views: the evidence that let them in is the
-same that stops them being cleared. A third camera, or a minimum obstacle height, would
-remove most of them.
-Run from the HQ folder:  python -m tests.dynamic_obstacles_sim [--video]
-"""
 import os
 import sys
 

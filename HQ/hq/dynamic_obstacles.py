@@ -1,26 +1,3 @@
-"""Dynamic obstacles: a 3D map that follows obstacles appearing, moving and disappearing.
-
-No background picture and no silhouettes. Each tick, for a pair of cameras with poses:
-
-1. Floor residual (parallax.residual_map), each view against the other warped onto the
-   floor plane. Low residual = that pixel shows floor; high = something stands up there.
-2. Corners in the not-floor regions, paired along epipolar lines, then filtered
-   (cornerfilters: floor test -> edge directions -> plane-warped NCC -> best mutual
-   partner; measured 84% precision in tests/corner_filters_sim.py).
-3. The accepted 3D corners are added to a PointMap (2 cm cells).
-4. Free-space clearing: a map point that now projects onto pixels both cameras see as floor
-   is no longer there (the sight line to the floor passes through it). Each point keeps a
-   score: +1 when matched again, -2 per camera that sees floor through it, removed at 0.
-   That makes a removed or moved obstacle disappear from its old place, and kills false
-   matches hidden from one camera but seen through by the other. Points not seen for
-   max_age_s also fade.
-5. Obstacles: stable points clustered, each cluster's convex hull with its floor footprint.
-
-The robot is tracked by its marker; its pixels are masked out so it isn't mapped.
-tests/dynamic_obstacles_sim.py measures how quickly the map follows changes: boxes appear
-in the map within 0.5 s and vanish from their old place within 1 s (simulation, 2 Hz).
-Used by `hq run` (app.py); `space()` gives the free/unknown split the viewer draws as fog.
-"""
 import cv2
 import numpy as np
 

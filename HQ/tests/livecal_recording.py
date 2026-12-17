@@ -1,11 +1,3 @@
-"""Replay a recorded `hq run --record` session through live registration (hq/livecal.py).
-
-Uses the recorded (undistorted) frames and their frame times, so a failed live run can be
-re-run offline with changed registration code. Prints every registration event and, at
-the end, the keyframes, residuals and reported camera-pose uncertainty.
-
-Run from the HQ folder:  python -m tests.livecal_recording recordings/<run>
-"""
 import json
 import os
 import sys

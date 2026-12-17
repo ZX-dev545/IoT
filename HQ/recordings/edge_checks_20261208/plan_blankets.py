@@ -1,17 +1,3 @@
-"""Plan a path for the robot on the blankets, re-firing them as it goes.
-
-Each step: fire blankets from where the robot is (blanket_robot.py), turn them into a floor grid
-(1 cm cells), A* to the goal, drive STEP_M along the path, repeat.
-- Height band that matters: 2 cm (the floor band used throughout) to the robot's top + 2 cm.
-- solid in that band, and raised spike segments in it: blocked;
-- fog in that band: passable at double cost (cost = length / chance the cell is clear, with even
-  odds for space nothing has seen, the existing planner's rule);
-- floor outside either camera's picture: blocked (nothing known there);
-- everything grown by the robot's half-width (8.4 cm): safe while driving straight; turning in place
-  needs the half-diagonal (14 cm), which closed every gap in this room, so turns are NOT checked here
-  (hq/planner.py does that properly with the real shape and turn sweeps).
-Usage (from HQ/): python recordings/edge_checks_20261208/plan_blankets.py [goal_u goal_v in cam1 px]
-"""
 import os, sys, heapq, time
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "blanket_robot.py")).read().split("# robot positions:")[0]
 exec(compile(src, "blanket_robot.py", "exec"))

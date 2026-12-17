@@ -1,16 +1,3 @@
-"""UDP command link to the robot firmware (firmware/Robot/Robot.ino).
-
-Protocol, one plain-text command per packet to the robot's CMD_PORT:
-  D <seq> <left> <right> <ms>   wheel speeds -1..1 (+ = forward), for ms milliseconds
-  S <seq>                       stop
-  P <seq>                       ping
-Reply: A <seq> <flags> <tof_mm> <tof_status> <uptime_ms>
-  flags: 1 motors configured, 2 blocked by the time-of-flight sensor,
-         4 command refused (forward while blocked), 8 ToF running
-
-Each drive command has its own time limit, so the robot stops by itself if
-commands stop arriving. Send a fresh one more often than its `ms`.
-"""
 import socket
 import threading
 import time

@@ -1,18 +1,3 @@
-"""Fake robot: speaks the same UDP protocol as firmware/Robot/Robot.ino, so HQ's
-robot link, `python -m hq drive` and (later) the planner can be tested without hardware.
-
-It integrates a differential-drive model from the wheel commands, honours each
-command's time limit like the firmware does, and prints the pose.
-
-Run from HQ:  python -m tests.fake_robot [--blocked]
-Then:         python -m hq --config tests/fake_config.json drive
---blocked pretends an obstacle is 100 mm in front, so forward commands are refused.
---pose-file F writes the pose (x, y, yaw in the fake room's frame) to F for
-tests.fake_cams --follow F, which then draws the marker there: a closed loop. With it the
-robot also lives in fake_cams' room: its time-of-flight beam (mount from the config) is
-cast against the boxes and sent to UDP 5005 at 20 Hz like the firmware, forward motion
-stops and is refused under TOF_STOP_MM like the firmware, and the boxes are solid.
-"""
 import json
 import os
 import argparse

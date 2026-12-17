@@ -1,12 +1,3 @@
-"""Figures and footage for the iteration narrative (Footage/ITERATION_NARRATIVE.md).
-
-Real lab (calib/): calibration coverage, robot stops, floor mapping, floor parallax,
-epipolar ambiguity. Synthetic (tests/): the room, candidate clutter, the filter funnel,
-the edge-direction test, filter impact charts, and a video of the corner map building
-while a camera moves. Writes to ../Footage/virtual.
-Run from the HQ folder:  python -m docs.iteration_figures [names...]
-(matplotlib is broken in this Python (NumPy 2 ABI), so drawing is OpenCV + Pillow.)
-"""
 import json
 import os
 import sys

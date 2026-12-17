@@ -1,9 +1,3 @@
-// VL53L1X time-of-flight -> UDP to HQ, plus a local "too close" hook.
-// Drop this file next to your robot sketch, then in setup() AFTER WiFi connects:
-//     tof_begin();
-// Optional: define tof_on_too_close() in your sketch to stop the motors.
-//
-// Library: "VL53L1X" by Pololu (Arduino Library Manager).
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>

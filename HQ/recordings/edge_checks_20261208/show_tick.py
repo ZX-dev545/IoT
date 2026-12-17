@@ -1,6 +1,3 @@
-"""One tick of the map step on real frames, drawn: edges (thin yellow), corners (red: no edge
-ends within 4 px, so the edge filter can't pass it; cyan: an edge ends there), and the
-matches accepted onto the map (green, numbered the same in both views). Usage: RUN TICK OUT"""
 import sys, json, cv2, numpy as np
 HQ = r"C:/Users/hamis/OneDrive - Imperial College London/Documents/Coursework/IoT/HQ"
 sys.path.insert(0, HQ)

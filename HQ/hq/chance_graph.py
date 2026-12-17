@@ -1,32 +1,3 @@
-"""Routes along lines of equal hit chance between neighbouring obstacles (9 Dec 2026).
-
-The grid search (planner.plan) lets the robot face 8 headings, 45 deg apart, from cell centres.
-The 20 cm gap between the coffee jar and box 1 fits the 16.8 cm body only facing about 50 deg
-(1.7 cm to spare), so the grid search never used it. Here instead:
-
-1. Lines. Each obstacle's chance of being hit fades with the body's clearance from it:
-   p * Phi(-clearance / sigma), p its chance of being real, sigma how far it may be off relative
-   to the robot (measured: planner.relative_sigma, the cameras' placement uncertainty), the
-   clearance the turning point's distance minus the body's half width. Between two neighbouring
-   obstacles, the line where the two chances are equal is the lowest-risk way between them:
-   the midline between two equally sure, equally well placed ones; nearer the less likely or
-   better placed one otherwise. Where it crosses the segment between the two closest points it
-   is perpendicular to it, so a rectangle heading along it is at the best heading through (for
-   convex obstacles the strip between them is free all the way). Worked out on a 1 cm raster
-   (the dominance regions of each obstacle's log-chance; their borders, sub-pixel), then each
-   vertex moved onto the exact equal-chance point.
-2. Graph. The lines, as chains of straight pieces (2 mm from the curve), joined where they
-   meet; the start and goal joined to their nearest line vertices by straight pieces.
-3. Search. A* over (vertex, the piece that reached it): a piece costs its length over the
-   chance it is clear (planner.plan's measure), sampled every cm at the piece's own heading,
-   exactly against the obstacles' points (no grid, no heading bins); turning at a vertex costs
-   what the robot's own turns show it costs (planner.turn_cost) and needs what the body sweeps
-   through the turn to be clear (sampled every 2 deg).
-4. Straightening. Vertices are skipped where a straight piece is clear and no dearer.
-
-Swapped in for the grid search by the dashboard's planner switch ('graph'); the grid search
-stays the fallback when this finds no way, and when it is switched off.
-"""
 import heapq
 import time
 from itertools import chain

@@ -1,10 +1,3 @@
-"""Self-calibration (hq/selfcal.py) in the virtual room: two cameras, one frame each, no
-calibration step. Compares the found poses with the true ones.
-
-Frame-free comparisons: each camera's height and tilt, the distance between the cameras,
-and the angle between their viewing directions seen from above (relative yaw).
-Run from the HQ folder:  python -m tests.selfcal_sim
-"""
 import os
 
 import cv2

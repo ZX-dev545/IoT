@@ -1,15 +1,3 @@
-"""HQ main loop: streams -> undistort -> robot pose -> dynamic obstacle map -> viewer.
-
-There is no extrinsics phase: camera poses come live from the robot marker (livecal.py)
-and are refined every time the robot stands still somewhere new. Only intrinsics (one-off,
-per lens) are loaded.
-
-Obstacles (default): the dynamic obstacle map (dynamic_obstacles.py). No background
-picture: corners both cameras agree on become 3D points that come and go as obstacles
-appear, move and disappear, and every cell of the working volume is either known free
-(a camera sees textured floor through it) or unknown. The viewer draws unknown space as
-fog, so the map says where information is missing as well as where things are.
-`--hull`: the older silhouette visual hull, which needs `hq background` pictures."""
 import json
 import os
 import threading

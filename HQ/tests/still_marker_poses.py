@@ -1,17 +1,3 @@
-"""Camera poses from a long stretch of the robot standing still (a recorded run).
-
-When the robot didn't move enough for live registration (recordings/20261206_160438: three
-stops in 4 minutes, then 55 minutes standing still), each camera can still be placed
-relative to the marker from its own view: one planar PnP per camera. A ~25 px marker leaves
-the angles rough, so the corners are averaged over every frame of the stretch (noise falls
-as 1/sqrt(n)), and the remaining uncertainty is estimated from the spread across frames
-and the PnP Jacobian, for the map to blur by.
-
-Writes <run>/still_poses.json: per camera R, t, sigma (m, rad), frames used. World frame
-as live registration: origin under the marker, x along the robot's heading, z up.
-
-Run from HQ:  python -m tests.still_marker_poses recordings/<run> [--from-min 5]
-"""
 import argparse
 import json
 import os

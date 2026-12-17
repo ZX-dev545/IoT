@@ -1,5 +1,3 @@
-"""Synthetic check of robot-stop bundle adjustment and robot pose fusion.
-Run from the HQ folder:  python -m tests.robotcal_sim"""
 import numpy as np, cv2, json
 from hq.geometry import Camera
 from hq.markers import aruco, robot_detector, detect_robot, robot_pose

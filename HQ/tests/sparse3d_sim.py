@@ -1,10 +1,3 @@
-"""Corner/edge 3D map (hq/sparse3d.py) on the synthetic room: no background, no silhouettes.
-
-Ticks through the fake cameras while the robot drives, accumulates corners and edges into
-the persistent map, infers block surfaces, and scores them against the true boxes
-(footprint overlap and height). Then removes one box and checks the map lets it go.
-Run from the HQ folder:  python -m tests.sparse3d_sim
-"""
 import json
 
 import cv2

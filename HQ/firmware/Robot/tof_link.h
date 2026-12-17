@@ -1,12 +1,3 @@
-// Time-of-flight -> UDP to HQ, plus a local "too close" hook.
-// Robot copy of firmware/RobotToF/tof_link.h, with two differences:
-//  - the HQ address can change at run time (tof_set_hq), so readings follow whichever
-//    laptop is sending commands instead of a hard-coded IP;
-//  - it detects the sensor model at start-up and drives either a VL53L1X or a VL53L0X.
-//    They share the address 0x29 and the same breakout pins; the fitted one (4 Dec 2026)
-//    is a VL53L0X.
-//
-// Libraries (Arduino Library Manager): "VL53L1X" and "VL53L0X", both by Pololu.
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>

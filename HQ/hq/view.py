@@ -1,24 +1,3 @@
-"""Live view of every camera side by side: for aiming them, and for seeing what HQ makes of
-what they see.
-
-Each camera's picture shows (as in `hq run`'s camera windows, app.camera_view):
-- every line segment (grey), and a number on each edge and corner HQ matched between the
-  cameras, the same number and colour in both pictures (overlay.py): so a wrong match shows
-  as one number on different things;
-- the robot marker, the sheet's corners, the corners both cameras agree on;
-- whether the camera is placed, and how sure (+- cm, deg), or why not yet;
-- round the picture, once two cameras are placed: what the other camera sees, carried into
-  this camera's view through the floor plane (overlay.extend_with_other), so the two can be
-  compared where they overlap and beyond this camera's frame. Only the floor carries over
-  correctly; it is blurred by the placements' uncertainty.
-
-So it does what `hq run` does to get there: the cameras place themselves (livecal.py, with
-the scene evidence of scene.py), and once two are placed, the floor check of the obstacle
-map matches corners. No map memory, no planner, no browser viewer, no robot
-commands. Once a region is known, a second window shows the 3D map (view3d.py) as `hq run`
-draws it: the floor photo with fog, corners, obstacle hulls and matched edges; drag to orbit. Plus the aiming aids: a centre cross and the marker's size in pixels (under ~15
-px it won't decode reliably). Q or ESC quits.
-"""
 import time
 
 import cv2

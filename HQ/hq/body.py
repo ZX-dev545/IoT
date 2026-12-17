@@ -1,10 +1,3 @@
-"""The robot's body relative to its marker, which is what the cameras track.
-
-The marker is not over the middle of the body: it sits near the back, port (left) corner
-(config robot.marker_inset_mm: its edge's distance from the back edge and from the port
-edge). Every box drawn or tested around the robot is centred on the body centre, and the
-planner's footprint is the rectangle as it lies relative to the marker (planner.Footprint).
-Robot frame: x forward, y to port (left), z up, origin at the marker centre."""
 import numpy as np
 
 

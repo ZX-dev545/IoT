@@ -1,6 +1,3 @@
-/* HQ dashboard. One neutral dark chrome, one accent for controls, status colours only for
-   status, data colours only for data (the same table as hq/provenance.py and the 3D view).
-   Type scale: 11 px caps labels, 12 px secondary, 13 px body, 15 px panel titles, 22 px KPIs. */
 :root {
   --bg: #0d1014; --panel: #151a20; --panel-2: #1b2129; --line: #27303b; --line-2: #333e4b;
   --text: #e6ebf0; --muted: #8d99a7; --faint: #5d6976;
